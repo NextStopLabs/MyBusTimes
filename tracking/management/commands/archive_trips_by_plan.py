@@ -3,7 +3,7 @@ from django.db.models import Q
 from django.utils import timezone
 from dateutil.relativedelta import relativedelta
 
-from fleet.models import MBTOperator
+from fleet.models import MBTOperator, fleet
 from main.models import CustomUser
 from tracking.models import TripArchive
 
@@ -21,13 +21,20 @@ def normalize_plan(raw_plan):
     return CANONICAL_PLAN.get(plan, "free")
 
 
+def chunk_list(items, size):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
 class Command(BaseCommand):
     help = (
         "Delete archived trips (tracking_triparchive) based on the owning "
         "company's owner subscription plan. "
         "Expected flow: all trips are first archived after 14 days "
         "(archive_old_trips --days 14), then they sit in the archive for "
-        "Free=6 months, Basic=1 year, Pro=5 years before this command deletes them."
+        "Free=6 months, Basic=1 year, Pro=5 years before this command deletes them. "
+        "Works in small indexed batches (by vehicle, paged by primary key) so it "
+        "does not hit the statement timeout on large archive tables."
     )
 
     def add_arguments(self, parser):
@@ -39,8 +46,15 @@ class Command(BaseCommand):
         parser.add_argument(
             "--chunk-size",
             type=int,
-            default=10000,
-            help="Rows per bulk delete (default: 10000).",
+            default=2000,
+            help="Archive rows fetched/deleted per statement (default: 2000). "
+            "Keep this small so no single statement hits the statement timeout.",
+        )
+        parser.add_argument(
+            "--vehicle-batch",
+            type=int,
+            default=500,
+            help="Vehicles per batch query (default: 500).",
         )
         parser.add_argument(
             "--operator-code",
@@ -98,31 +112,77 @@ class Command(BaseCommand):
             return base & Q(trip_ended=True)
         return base
 
-    def _delete_queryset(self, qs, chunk_size, label):
-        total = qs.count()
-        if total == 0:
-            self.stdout.write(f"  [{label}] Nothing to delete.")
-            return 0
-        self.stdout.write(f"  [{label}] Deleting {total} archived trip(s) ...")
+    def _vehicle_ids_for_operators(self, op_ids):
+        """All fleet IDs currently belonging to the given operators.
+
+        One query per call; callers pass operator chunks so the IN list stays small.
+        """
+        return list(
+            fleet.objects.filter(operator_id__in=op_ids).values_list("id", flat=True)
+        )
+
+    def _count_vehicle_batch(self, vehicle_ids, cutoff, only_ended):
+        return (
+            TripArchive.objects.filter(trip_vehicle_id__in=vehicle_ids)
+            .filter(self._old_enough_filter(cutoff, only_ended))
+            .count()
+        )
+
+    def _delete_vehicle_batch(self, vehicle_ids, cutoff, only_ended, page_size, label):
+        """Delete one vehicle batch's expired archive rows, PK-paged.
+
+        Every statement touches at most page_size rows via indexed lookups,
+        so none of them can run into the statement timeout.
+        """
         deleted = 0
         last_id = 0
         while True:
             ids = list(
-                qs.filter(archive_id__gt=last_id)
+                TripArchive.objects.filter(
+                    trip_vehicle_id__in=vehicle_ids, archive_id__gt=last_id
+                )
+                .filter(self._old_enough_filter(cutoff, only_ended))
                 .order_by("archive_id")
-                .values_list("archive_id", flat=True)[:chunk_size]
+                .values_list("archive_id", flat=True)[:page_size]
             )
             if not ids:
                 break
             last_id = ids[-1]
-            count, _ = TripArchive.objects.filter(archive_id__in=ids).delete()
-            deleted += count
-            pct = int(deleted / total * 100) if total else 0
-            self.stdout.write(f"  [{label}] Progress: {deleted}/{total} ({pct}%)")
+            n, _ = TripArchive.objects.filter(archive_id__in=ids).delete()
+            deleted += n
+            self.stdout.write(f"  [{label}] deleted {deleted} so far ...")
+        return deleted
+
+    def _count_orphans(self, cutoff, only_ended):
+        return (
+            TripArchive.objects.filter(trip_vehicle__isnull=True)
+            .filter(self._old_enough_filter(cutoff, only_ended))
+            .count()
+        )
+
+    def _delete_orphans(self, cutoff, only_ended, page_size):
+        deleted = 0
+        last_id = 0
+        while True:
+            ids = list(
+                TripArchive.objects.filter(
+                    trip_vehicle__isnull=True, archive_id__gt=last_id
+                )
+                .filter(self._old_enough_filter(cutoff, only_ended))
+                .order_by("archive_id")
+                .values_list("archive_id", flat=True)[:page_size]
+            )
+            if not ids:
+                break
+            last_id = ids[-1]
+            n, _ = TripArchive.objects.filter(archive_id__in=ids).delete()
+            deleted += n
+            self.stdout.write(f"  [orphans] deleted {deleted} so far ...")
         return deleted
 
     def handle(self, *args, **options):
-        chunk_size = options["chunk_size"]
+        page_size = options["chunk_size"]
+        vehicle_batch = options["vehicle_batch"]
         dry_run = options["dry_run"]
         only_ended = options["only_ended"]
         now = timezone.now()
@@ -181,47 +241,49 @@ class Command(BaseCommand):
         if only_ended:
             self.stdout.write("Only deleting archived trips with trip_ended=True.")
 
-        if dry_run:
-            for plan, op_ids in plan_operator_ids.items():
-                if not op_ids:
+        total = 0
+        for plan, op_ids in plan_operator_ids.items():
+            if not op_ids:
+                continue
+            cutoff = cutoffs[plan]
+            label = f"{plan} < {cutoff.date()}"
+            plan_total = 0
+            # Keep every statement small: resolve vehicles per operator chunk,
+            # then count/delete per vehicle batch via the trip_vehicle index.
+            for op_chunk in chunk_list(op_ids, vehicle_batch):
+                vehicle_ids = self._vehicle_ids_for_operators(list(op_chunk))
+                if not vehicle_ids:
                     continue
-                count = TripArchive.objects.filter(
-                    trip_vehicle__operator_id__in=op_ids
-                ).filter(self._old_enough_filter(cutoffs[plan], only_ended)).count()
-                self.stdout.write(
-                    f"  [{plan}] {count} archived trip(s) would be deleted "
-                    f"(older than {cutoffs[plan].date()}, {len(op_ids)} operators)"
-                )
-            if not options["skip_orphans"] and "free" in plan_operator_ids:
-                orphans = TripArchive.objects.filter(
-                    trip_vehicle__isnull=True
-                ).filter(self._old_enough_filter(cutoffs["free"], only_ended)).count()
+                for v_batch in chunk_list(vehicle_ids, vehicle_batch):
+                    if dry_run:
+                        plan_total += self._count_vehicle_batch(
+                            v_batch, cutoff, only_ended
+                        )
+                    else:
+                        plan_total += self._delete_vehicle_batch(
+                            v_batch, cutoff, only_ended, page_size, label
+                        )
+            total += plan_total
+            verb = "would be deleted" if dry_run else "deleted"
+            self.stdout.write(
+                f"  [{label}] {plan_total} archived trip(s) {verb} "
+                f"({len(op_ids)} operators)"
+            )
+
+        if not options["skip_orphans"] and "free" in plan_operator_ids:
+            if dry_run:
+                orphans = self._count_orphans(cutoffs["free"], only_ended)
                 self.stdout.write(
                     f"  [orphans, free window] {orphans} archived trip(s) "
                     f"with no vehicle would be deleted"
                 )
+                total += orphans
+            else:
+                total += self._delete_orphans(cutoffs["free"], only_ended, page_size)
+
+        if dry_run:
             self.stdout.write(self.style.WARNING("Dry run - no changes made"))
-            return
-
-        total_deleted = 0
-        for plan, op_ids in plan_operator_ids.items():
-            if not op_ids:
-                continue
-            qs = TripArchive.objects.filter(
-                trip_vehicle__operator_id__in=op_ids
-            ).filter(self._old_enough_filter(cutoffs[plan], only_ended))
-            total_deleted += self._delete_queryset(
-                qs, chunk_size, f"{plan} < {cutoffs[plan].date()}"
+        else:
+            self.stdout.write(
+                self.style.SUCCESS(f"Done. {total} archived trip(s) deleted.")
             )
-
-        if not options["skip_orphans"] and "free" in plan_operator_ids:
-            orphan_qs = TripArchive.objects.filter(
-                trip_vehicle__isnull=True
-            ).filter(self._old_enough_filter(cutoffs["free"], only_ended))
-            total_deleted += self._delete_queryset(
-                orphan_qs, chunk_size, f"orphans (free window) < {cutoffs['free'].date()}"
-            )
-
-        self.stdout.write(
-            self.style.SUCCESS(f"Done. {total_deleted} archived trip(s) deleted.")
-        )
