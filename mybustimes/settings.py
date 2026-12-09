@@ -1,4 +1,5 @@
 from boto3.s3.transfer import TransferConfig
+from celery.schedules import crontab
 from dotenv import load_dotenv
 from pathlib import Path
 import os
@@ -569,6 +570,20 @@ if not DEBUG:
     CELERY_WORKER_PREFETCH_MULTIPLIER = 4
     CELERY_TASK_ACKS_LATE = True
     CELERY_WORKER_MAX_MEMORY_PER_CHILD = 200000
+
+# django-simple-history retention: change-history (audit) records older
+# than this are automatically deleted. Default 30 days (~1 month).
+# Override with SIMPLE_HISTORY_RETENTION_DAYS env var if needed.
+SIMPLE_HISTORY_RETENTION_DAYS = _env_int("SIMPLE_HISTORY_RETENTION_DAYS", 30)
+
+# Daily clean-up of old django-simple-history records (picked up by
+# celery beat, which is already running via compose.yaml `celery-beat`).
+CELERY_BEAT_SCHEDULE = {
+    "clean-old-simple-history-daily": {
+        "task": "main.tasks.clean_old_simple_history",
+        "schedule": crontab(hour=3, minute=0),
+    },
+}
 
 
 LOGGING = {
