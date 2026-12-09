@@ -38,6 +38,20 @@ class Command(BaseCommand):
                     "UPDATE tracking_tracking SET tracking_trip_id = NULL WHERE tracking_trip_id = ANY(%s)",
                     [list(trip_ids)],
                 )
+                # ActiveTrip is a computed cache with a hard FK to Trip.
+                # Raw SQL bypasses Django's CASCADE, so stale ActiveTrip rows
+                # for old trips must be deleted explicitly before the Trip
+                # rows can be removed.
+                cursor.execute(
+                    "DELETE FROM tracking_activetrip WHERE trip_id = ANY(%s)",
+                    [list(trip_ids)],
+                )
+                # Belt-and-braces: clear fleet.current_trip references explicitly
+                # instead of relying on the DB-level ON DELETE SET NULL.
+                cursor.execute(
+                    "UPDATE fleet_fleet SET current_trip_id = NULL WHERE current_trip_id = ANY(%s)",
+                    [list(trip_ids)],
+                )
                 cursor.execute(
                     """
                     INSERT INTO tracking_triparchive (
