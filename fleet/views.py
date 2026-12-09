@@ -883,65 +883,137 @@ def parse_route_key(route):
 
 
 def get_unique_linked_routes(initial_routes):
-    """
-    Build groups of linked routes.
-    
-    CRITICAL: Assumes linked_route has already been prefetched!
+    """Build groups of linked routes with a fixed number of queries.
+
+    Previous implementation relied on ``linked_route`` being prefetched and
+    only looked one level deep (``from_route_id`` only), which caused N+1
+    queries on large operators and missed reverse / transitive links.
+
+    This version works purely from the through table:
+
+    * queries both directions (symmetrical M2M stores one row per link),
+    * walks the transitive closure with BFS in chunked ``IN`` queries,
+    * fetches any linked-only routes in a single bulk query,
+    * builds connected components in Python with zero per-route queries.
     """
     if not initial_routes:
         return []
-    
-    # Build complete route set - use prefetched data (no new queries!)
-    route_set = set(initial_routes)
+
+    # Deduplicate initial routes by id while preserving objects (keeps any
+    # attributes like ``colours`` the caller already attached).
+    initial_by_id = {}
     for r in initial_routes:
-        # This uses prefetched data - no DB hit
-        route_set.update(r.linked_route.all())
-    
-    # Create lookup structures
-    route_map = {r.id: r for r in route_set}
-    graph = {r.id: set() for r in route_set}
-    
-    # Build bidirectional graph - uses prefetched data
-    for r in route_set:
-        for linked in r.linked_route.all():
-            if linked.id in graph:
-                graph[r.id].add(linked.id)
-                graph[linked.id].add(r.id)
-    
-    # Non-recursive DFS
+        try:
+            rid = r.id
+        except Exception:
+            continue
+        if rid not in initial_by_id:
+            initial_by_id[rid] = r
+    if not initial_by_id:
+        return []
+
+    initial_ids = set(initial_by_id)
+    through = route.linked_route.through
+
+    # BFS over the undirected link graph starting from the operator's routes.
+    adjacency = defaultdict(set)
+    seen_ids = set(initial_ids)
+    frontier = set(initial_ids)
+
+    # Safety cap so a pathological giant component can't OOM the request.
+    MAX_NODES = 10000
+    CHUNK = 500
+
+    while frontier:
+        frontier_list = list(frontier)
+        pairs = []
+        for i in range(0, len(frontier_list), CHUNK):
+            chunk = frontier_list[i:i + CHUNK]
+            chunk_pairs = list(
+                through.objects.filter(
+                    Q(from_route_id__in=chunk) | Q(to_route_id__in=chunk)
+                ).values_list('from_route_id', 'to_route_id')
+            )
+            pairs.extend(chunk_pairs)
+
+        frontier = set()
+        for from_id, to_id in pairs:
+            if from_id is None or to_id is None or from_id == to_id:
+                continue
+            adjacency[from_id].add(to_id)
+            adjacency[to_id].add(from_id)
+            for nid in (from_id, to_id):
+                if nid not in seen_ids:
+                    seen_ids.add(nid)
+                    # Only expand from newly discovered nodes.
+                    frontier.add(nid)
+
+        if len(seen_ids) >= MAX_NODES:
+            break
+
+    # Fetch any linked-only routes we discovered (bulk, minimal columns).
+    route_map = dict(initial_by_id)
+    missing_ids = [nid for nid in seen_ids if nid not in route_map]
+    if missing_ids:
+        needed_fields = [
+            'id', 'route_num', 'route_name', 'inbound_destination',
+            'outbound_destination', 'route_details', 'hidden', 'start_date',
+        ]
+        for i in range(0, len(missing_ids), CHUNK):
+            chunk = missing_ids[i:i + CHUNK]
+            try:
+                for obj in route.objects.filter(id__in=chunk).only(*needed_fields):
+                    route_map[obj.id] = obj
+            except Exception:
+                logger.debug("Failed to bulk fetch linked routes", exc_info=True)
+                break
+
+    # Drop adjacency edges pointing at routes we couldn't load.
+    # (Keeps DFS from referencing missing nodes.)
+    valid_ids = set(route_map)
+    # Non-recursive DFS over connected components.
     visited = set()
-    initial_route_set = set(initial_routes)
-    
-    def dfs(route_id):
-        stack = [route_id]
-        group = []
-        
+    initial_id_set = initial_ids & valid_ids
+    groups = []
+
+    for start_id in valid_ids:
+        if start_id in visited:
+            continue
+        stack = [start_id]
+        component_ids = []
         while stack:
             current_id = stack.pop()
             if current_id in visited or current_id not in route_map:
                 continue
-            
             visited.add(current_id)
-            group.append(route_map[current_id])
-            stack.extend(n for n in graph.get(current_id, []) if n not in visited)
-        
-        return group
-    
-    # Build groups
-    groups = []
-    for r in route_set:
-        if r.id not in visited:
-            group = dfs(r.id)
-            if group:
-                group_sorted = sorted(group, key=parse_route_key)
-                primary = next((g for g in group_sorted if g in initial_route_set), group_sorted[0])
-                linked = [g for g in group_sorted if g != primary]
-                
-                groups.append({
-                    "primary": primary,
-                    "linked": linked
-                })
-    
+            component_ids.append(current_id)
+            for neighbour in adjacency.get(current_id, ()):
+                if neighbour not in visited and neighbour in route_map:
+                    stack.append(neighbour)
+
+        if not component_ids:
+            continue
+        # Skip components that contain none of the operator's routes. These
+        # can only appear if the closure walked into foreign routes; they
+        # should not be displayed on this operator's page.
+        if not any(cid in initial_id_set for cid in component_ids):
+            continue
+
+        component = [route_map[cid] for cid in component_ids]
+        component_sorted = sorted(component, key=parse_route_key)
+        # Prefer an operator-owned route as primary so linked-only routes
+        # never become the group header.
+        primary = next(
+            (g for g in component_sorted if g.id in initial_id_set),
+            component_sorted[0],
+        )
+        linked = [g for g in component_sorted if g.id != primary.id]
+
+        groups.append({
+            "primary": primary,
+            "linked": linked
+        })
+
     return sorted(groups, key=lambda g: parse_route_key(g["primary"]))
 
 
@@ -1006,63 +1078,26 @@ def operator(request, operator_slug):
         return render(request, 'error/404.html', status=404)
     
     # ========================================
-    # OPTIMIZATION: Fetch routes with manual prefetch of linked routes
+    # Fetch routes: only columns needed for the list + grouping.
+    # .only() avoids pulling large JSON/text blobs (e.g. other_destination)
+    # for every row on large operators. Ordered by PK (indexed) — final
+    # numeric-aware ordering happens in get_unique_linked_routes().
     # ========================================
     route_query = route.objects.filter(route_operators=operator)
-    
+
     if not show_hidden:
         route_query = route_query.filter(hidden=False)
-    
-    # Fetch initial routes (ordered)
-    routes = list(route_query.order_by('route_num'))
-    
-    if routes:
-        route_ids = [r.id for r in routes]
-        
-        # OPTIMIZATION: Fetch link pairs (just IDs) instead of JOIN + full object queries
-        linked_through = route.linked_route.through
-        
-        # Get all first-level link pairs for initial routes
-        link_pairs = list(linked_through.objects.filter(
-            from_route_id__in=route_ids
-        ).values_list('from_route_id', 'to_route_id'))
-        
-        # Build link map from initial routes
-        link_map = defaultdict(list)
-        linked_ids = set()
-        for from_id, to_id in link_pairs:
-            link_map[from_id].append(to_id)
-            linked_ids.add(to_id)
-        
-        if linked_ids:
-            # Get second-level link pairs for linked routes (needed for graph traversal)
-            linked_route_ids = list(linked_ids - set(route_ids))
-            if linked_route_ids:
-                link_pairs_2 = list(linked_through.objects.filter(
-                    from_route_id__in=linked_route_ids
-                ).values_list('from_route_id', 'to_route_id'))
-                for from_id, to_id in link_pairs_2:
-                    link_map[from_id].append(to_id)
-            
-            # Fetch all needed routes in a single query by PK
-            all_ids = set(route_ids) | linked_ids
-            all_routes = route.objects.filter(id__in=all_ids)
-            route_map = {r.id: r for r in all_routes}
-            
-            # Manually populate prefetch cache for zero-DB graph traversal
-            for rid, linked_route_ids_list in link_map.items():
-                if rid in route_map:
-                    linked_objs = [
-                        route_map[lid] for lid in linked_route_ids_list
-                        if lid in route_map
-                    ]
-                    route_map[rid]._prefetched_objects_cache = {
-                        'linked_route': linked_objs
-                    }
-            
-            # Reconstruct routes list preserving original order
-            routes = [route_map[rid] for rid in route_ids]
-    
+
+    routes = list(
+        route_query.only(
+            'id', 'route_num', 'route_name', 'inbound_destination',
+            'outbound_destination', 'route_details', 'hidden', 'start_date',
+        ).order_by('id')
+    )
+
+    # Group by linked routes. get_unique_linked_routes() does its own
+    # bulk through-table BFS (both directions, transitive closure), so no
+    # manual prefetch cache hacking is needed here.
     # Get operator details
     details = operator.operator_details or {}
     transit_authority = details.get('transit_authority') or details.get('transit_authorities')
@@ -1089,7 +1124,7 @@ def operator(request, operator_slug):
             r.colours = colours_result
             r.school_service = None
     
-    # Get unique linked routes (uses prefetched data - no DB queries!)
+    # Group linked routes (bulk through-table BFS, fixed query count).
     unique_routes = get_unique_linked_routes(routes)
     
     # Get other context data

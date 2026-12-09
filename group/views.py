@@ -324,16 +324,38 @@ def group_routes(request, group_name):
             apply_route_colour(route_instance, authority)
 
     route_sections = []
+    # Fetch all routes for the group in ONE query (minimal columns) instead
+    # of one query per operator, then split by operator in Python.
+    all_group_routes = list(
+        route_query.only(
+            'id', 'route_num', 'route_name', 'inbound_destination',
+            'outbound_destination', 'route_details', 'hidden', 'start_date',
+        ).order_by('id')
+    )
+    all_group_route_ids = [r.id for r in all_group_routes]
+    # Map route_id -> set(operator_id) in one query via the M2M through table.
+    operator_for_route = {}
+    if all_group_route_ids:
+        route_operator_through = route.route_operators.through
+        op_pairs = []
+        for i in range(0, len(all_group_route_ids), 500):
+            chunk = all_group_route_ids[i:i + 500]
+            op_pairs.extend(
+                route_operator_through.objects.filter(
+                    route_id__in=chunk,
+                    mbtoperator_id__in=operator_ids,
+                ).values_list('route_id', 'mbtoperator_id')
+            )
+        for route_id, op_id in op_pairs:
+            operator_for_route.setdefault(op_id, set()).add(route_id)
+    routes_by_id = {r.id: r for r in all_group_routes}
     for operator in operator_qs:
-        operator_routes = list(
-            route_query
-            .filter(route_operators=operator)
-        )
+        owned_ids = operator_for_route.get(operator.id, set())
+        operator_routes = [routes_by_id[rid] for rid in owned_ids if rid in routes_by_id]
 
         if not operator_routes:
             continue
 
-        operator_routes = sorted(operator_routes, key=parse_route_key)
         colour_routes(operator_routes, operator)
 
         unique_routes = get_unique_linked_routes(operator_routes)
@@ -350,7 +372,9 @@ def group_routes(request, group_name):
         })
 
     vehicle_count = fleet.objects.filter(operator_id__in=operator_ids, in_service=True).count()
-    route_count = route_query.count()
+    # route_query was already fully fetched into all_group_routes above —
+    # reuse its length instead of issuing another COUNT over the M2M join.
+    route_count = len(all_group_routes)
 
     breadcrumbs = [
         {'name': 'Home', 'url': '/'},
