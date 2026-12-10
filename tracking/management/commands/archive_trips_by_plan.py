@@ -27,8 +27,6 @@ def normalize_plan(raw_plan):
 CHUNK_RANGE_DEFAULT = 500000
 NARROW_SCOPE_VEHICLE_LIMIT = 20000
 
-TMP_TABLE = "tmp_archive_vehicle_cutoff"
-
 
 class Command(BaseCommand):
     help = (
@@ -37,9 +35,11 @@ class Command(BaseCommand):
         "Expected flow: all trips are first archived after 14 days "
         "(archive_old_trips --days 14), then they sit in the archive for "
         "Free=6 months, Basic=1 year, Pro=5 years before this command deletes them. "
-        "Server-side chunked deletes: per-vehicle cutoffs go into a TEMP table "
-        "and each archive_id range is purged with a single DELETE, so even "
-        "100M+ row archives complete without statement timeouts."
+        "Server-side chunked deletes: each archive_id range is purged with a "
+        "single DELETE whose EXISTS subquery joins fleet/operator/owner inline, "
+        "so even 100M+ row archives complete without statement timeouts. "
+        "No TEMP tables are used, so this is safe behind transaction-pooling "
+        "proxies (e.g. PgBouncer) where TEMP tables can vanish between statements."
     )
 
     def add_arguments(self, parser):
@@ -108,92 +108,99 @@ class Command(BaseCommand):
     def _table(self, model):
         return connection.ops.quote_name(model._meta.db_table)
 
-    def _build_cutoff_temp_table(self, op_ids, cutoffs):
-        """Map every in-scope vehicle to its plan cutoff in a TEMP table."""
+    def _older_than(self, end_col, upd_col):
+        """SQL fragment: the trip date is older than the cutoff (%s, %s)."""
+        return f"({end_col} < %s OR ({end_col} IS NULL AND {upd_col} < %s))"
+
+    def _match_sql_and_params(
+        self, only_ended, cutoffs, wanted, op_ids=None, include_stale=False
+    ):
+        """Build the per-row match condition and its params.
+
+        Each archived row matches when its vehicle's operator owner plan
+        cutoff is older than the trip date. Only branches for ``wanted``
+        plans are included, so ``--plans`` filtering needs no giant ID list.
+        ``op_ids`` is only used for huge narrow scopes that cannot use a
+        per-chunk vehicle list. ``include_stale`` folds in rows whose vehicle
+        was deleted (attributed to the Free window, as before).
+        """
+        qn = connection.ops.quote_name
         fleet_tbl = self._table(fleet)
         op_tbl = self._table(MBTOperator)
         user_tbl = self._table(CustomUser)
-        op_ids = list(op_ids)
-        with connection.cursor() as cursor:
-            cursor.execute(f"DROP TABLE IF EXISTS {TMP_TABLE}")
-            cursor.execute(
-                f"CREATE TEMP TABLE {TMP_TABLE} "
-                "(vehicle_id BIGINT PRIMARY KEY, cutoff TIMESTAMPTZ NOT NULL)"
-            )
-            inserted = 0
-            # Chunked IN lists: portable across backends, small statements.
-            for i in range(0, len(op_ids), 500):
-                batch = op_ids[i:i + 500]
-                placeholders = ", ".join(["%s"] * len(batch))
-                cursor.execute(
-                    f"INSERT INTO {TMP_TABLE} (vehicle_id, cutoff) "
-                    f"SELECT v.id, CASE "
-                    f"WHEN u.sub_plan IN ('pro', 'premium') THEN %s "
-                    f"WHEN u.sub_plan = 'basic' THEN %s "
-                    f"ELSE %s END "
-                    f"FROM {fleet_tbl} v "
-                    f"JOIN {op_tbl} o ON o.id = v.operator_id "
-                    f"JOIN {user_tbl} u ON u.id = o.owner_id "
-                    f"WHERE o.id IN ({placeholders})",
-                    [cutoffs["pro"], cutoffs["basic"], cutoffs["free"], *batch],
-                )
-                inserted += cursor.rowcount
-            cursor.execute(f"ANALYZE {TMP_TABLE}")
-        return inserted
-
-    def _match_condition(self, only_ended):
-        """Rows whose trip date is older than their vehicle's plan cutoff."""
-        qn = connection.ops.quote_name
+        qid = qn("id")
+        vid = qn("trip_vehicle_id")
         end = qn("trip_end_at")
         upd = qn("trip_updated_at")
-        vid = qn("trip_vehicle_id")
-        base = (
-            f"EXISTS (SELECT 1 FROM {TMP_TABLE} t "
-            f"WHERE t.vehicle_id = {vid} "
-            f"AND ({end} < t.cutoff OR "
-            f"({end} IS NULL AND {upd} < t.cutoff)))"
-        )
-        if only_ended:
-            base += f" AND {qn('trip_ended')}"
-        return base
+        sub_plan = qn("sub_plan")
+        pred = self._older_than(end, upd)
 
-    def _stale_insert(self, lo, hi, free_cutoff):
-        """Attribute archive rows pointing at deleted vehicles to Free window."""
-        t = self._table(TripArchive)
-        v = self._table(fleet)
-        aid = connection.ops.quote_name("archive_id")
-        vid = connection.ops.quote_name("trip_vehicle_id")
-        with connection.cursor() as cursor:
-            cursor.execute(
-                f"INSERT INTO {TMP_TABLE} (vehicle_id, cutoff) "
-                f"SELECT DISTINCT a.{vid}, %s "
-                f"FROM {t} a "
-                f"WHERE a.{aid} BETWEEN %s AND %s "
-                f"AND a.{vid} IS NOT NULL "
-                f"AND NOT EXISTS (SELECT 1 FROM {v} vv WHERE vv.id = a.{vid}) "
-                f"ON CONFLICT (vehicle_id) DO NOTHING",
-                [free_cutoff, lo, hi],
+        branches = []
+        branch_params = []
+        if "pro" in wanted:
+            branches.append(f"(u.{sub_plan} IN ('pro', 'premium') AND {pred})")
+            branch_params.extend([cutoffs["pro"], cutoffs["pro"]])
+        if "basic" in wanted:
+            branches.append(f"(u.{sub_plan} = 'basic' AND {pred})")
+            branch_params.extend([cutoffs["basic"], cutoffs["basic"]])
+        if "free" in wanted:
+            branches.append(
+                f"((u.{sub_plan} IS NULL "
+                f"OR u.{sub_plan} NOT IN ('pro', 'premium', 'basic')) "
+                f"AND {pred})"
             )
-            return cursor.rowcount
+            branch_params.extend([cutoffs["free"], cutoffs["free"]])
 
-    def _count_chunk(self, lo, hi, only_ended, restriction):
+        conds = [f"v.{qid} = {vid}"]
+        pre_params = []
+        if op_ids is not None:
+            op_ids = list(op_ids)
+            if connection.vendor == "postgresql":
+                conds.append(f"o.{qid} = ANY(%s)")
+                pre_params.append(op_ids)
+            else:
+                placeholders = ", ".join(["%s"] * len(op_ids))
+                conds.append(f"o.{qid} IN ({placeholders})")
+                pre_params.extend(op_ids)
+        conds.append(f"({' OR '.join(branches)})")
+        exists = (
+            f"EXISTS (SELECT 1 FROM {fleet_tbl} v "
+            f"JOIN {op_tbl} o ON o.{qid} = v.{qn('operator_id')} "
+            f"JOIN {user_tbl} u ON u.{qid} = o.{qn('owner_id')} "
+            f"WHERE {' AND '.join(conds)})"
+        )
+        params = pre_params + branch_params
+
+        if include_stale:
+            stale = (
+                f"({vid} IS NOT NULL AND NOT EXISTS "
+                f"(SELECT 1 FROM {fleet_tbl} vv WHERE vv.{qid} = {vid}) "
+                f"AND {self._older_than(end, upd)})"
+            )
+            match = f"({exists} OR {stale})"
+            params = params + [cutoffs["free"], cutoffs["free"]]
+        else:
+            match = exists
+        if only_ended:
+            match += f" AND {qn('trip_ended')}"
+        return match, params
+
+    def _count_chunk(self, lo, hi, restriction, match_sql, match_params):
         t = self._table(TripArchive)
         aid = connection.ops.quote_name("archive_id")
         vid = connection.ops.quote_name("trip_vehicle_id")
-        sql = (
-            f"SELECT COUNT(*) FROM {t} "
-            f"WHERE {aid} BETWEEN %s AND %s "
-        )
+        sql = f"SELECT COUNT(*) FROM {t} WHERE {aid} BETWEEN %s AND %s "
         params = [lo, hi]
         if restriction is not None and connection.vendor == "postgresql":
             sql += f"AND {vid} = ANY(%s) "
             params.append(list(restriction))
-        sql += f"AND {self._match_condition(only_ended)}"
+        sql += f"AND {match_sql}"
+        params.extend(match_params)
         with connection.cursor() as cursor:
             cursor.execute(sql, params)
             return cursor.fetchone()[0]
 
-    def _delete_chunk(self, lo, hi, only_ended, restriction):
+    def _delete_chunk(self, lo, hi, restriction, match_sql, match_params):
         t = self._table(TripArchive)
         aid = connection.ops.quote_name("archive_id")
         vid = connection.ops.quote_name("trip_vehicle_id")
@@ -202,7 +209,8 @@ class Command(BaseCommand):
         if restriction is not None and connection.vendor == "postgresql":
             sql += f"AND {vid} = ANY(%s) "
             params.append(list(restriction))
-        sql += f"AND {self._match_condition(only_ended)}"
+        sql += f"AND {match_sql}"
+        params.extend(match_params)
         with connection.cursor() as cursor:
             cursor.execute(sql, params)
             return cursor.rowcount
@@ -269,11 +277,11 @@ class Command(BaseCommand):
             plan_operator_ids[normalize_plan(sub_plan)].append(op_id)
 
         if options["plans"]:
-            wanted = {
+            wanted_filter = {
                 normalize_plan(p) for p in options["plans"].split(",") if p.strip()
             }
             for plan in list(plan_operator_ids):
-                if plan not in wanted:
+                if plan not in wanted_filter:
                     plan_operator_ids.pop(plan, None)
 
         if not any(plan_operator_ids.values()):
@@ -281,6 +289,7 @@ class Command(BaseCommand):
             return
 
         all_op_ids = [op for ops in plan_operator_ids.values() for op in ops]
+        wanted = {plan for plan, ids in plan_operator_ids.items() if ids}
         narrow = bool(options["operator_code"] or options["username"])
         do_orphans = (
             not options["skip_orphans"] and "free" in plan_operator_ids and not narrow
@@ -302,6 +311,7 @@ class Command(BaseCommand):
         # Narrow scopes (one operator / one user) get a vehicle restriction so
         # each chunk only touches their rows via the trip_vehicle index.
         restriction = None
+        op_restriction = None
         if narrow:
             vids = list(
                 fleet.objects.filter(operator_id__in=all_op_ids).values_list(
@@ -320,16 +330,34 @@ class Command(BaseCommand):
                     f"  restricting chunks to these {len(vids)} vehicles"
                 )
             else:
+                # Too many vehicles for a per-chunk vehicle list: scope the
+                # plan join by operator instead.
+                op_restriction = all_op_ids
                 self.stdout.write(
-                    "  too many vehicles for SQL restriction, full-range chunks"
+                    "  too many vehicles for SQL restriction, scoping by operator"
                 )
         if not do_orphans:
             self.stdout.write("  orphan rows (no vehicle) will be skipped.")
 
+        # No TEMP tables (session-scoped: they vanish between statements behind
+        # transaction-pooling proxies such as PgBouncer, which caused
+        # `relation "tmp_archive_vehicle_cutoff" does not exist`). The plan
+        # cutoff is evaluated inline via fleet/operator/owner joins instead.
+        # Stale rows (vehicle deleted since) fall under the Free window, but
+        # only when Free is in scope -- consistent with the orphan pass below.
+        include_stale = not narrow and "free" in wanted
+        match_sql, match_params = self._match_sql_and_params(
+            only_ended,
+            cutoffs,
+            wanted,
+            op_ids=op_restriction,
+            include_stale=include_stale,
+        )
+
         t0 = time.monotonic()
-        n_vehicles = self._build_cutoff_temp_table(all_op_ids, cutoffs)
+        n_vehicles = fleet.objects.filter(operator_id__in=all_op_ids).count()
         self.stdout.write(
-            f"  cutoff map: {n_vehicles:,} vehicles in TEMP table "
+            f"  scope: {len(all_op_ids):,} operators -> {n_vehicles:,} vehicles "
             f"({time.monotonic() - t0:.1f}s)"
         )
 
@@ -350,13 +378,10 @@ class Command(BaseCommand):
             chunk_no += 1
             hi = min(lo + chunk_range - 1, mx)
             c0 = time.monotonic()
-            # Attribute rows whose vehicle was deleted since the map was built.
-            if not narrow:
-                self._stale_insert(lo, hi, cutoffs["free"])
             if dry_run:
-                n = self._count_chunk(lo, hi, only_ended, restriction)
+                n = self._count_chunk(lo, hi, restriction, match_sql, match_params)
             else:
-                n = self._delete_chunk(lo, hi, only_ended, restriction)
+                n = self._delete_chunk(lo, hi, restriction, match_sql, match_params)
             total += n
             dt = time.monotonic() - c0
             elapsed = time.monotonic() - started
@@ -386,9 +411,6 @@ class Command(BaseCommand):
                         f"(total orphans {orphan_total:,})"
                     )
             total += orphan_total
-
-        with connection.cursor() as cursor:
-            cursor.execute(f"DROP TABLE IF EXISTS {TMP_TABLE}")
 
         self.stdout.write(
             f"Finished in {time.monotonic() - started:.0f}s. "
