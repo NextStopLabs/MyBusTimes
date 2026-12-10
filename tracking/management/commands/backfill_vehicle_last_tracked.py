@@ -171,7 +171,7 @@ class Command(BaseCommand):
                 "UPDATE fleet_fleet SET last_trip_datetime = %s, last_trip_route_num = %s WHERE id = %s",
                 batch,
             )
-            self.stdout.write(f"      Wrote batch {len(batch):,} ({i + 1:,}–{i + len(batch):,} / {total_updates:,})")
+            self.stdout.write(f"      Wrote batch {len(batch):,} ({i + 1:,}-{i + len(batch):,} / {total_updates:,})")
 
         self.stdout.write("")
         self.stdout.write(self.style.SUCCESS(f"DONE. Updated {total_updates:,} vehicle(s)."))

@@ -230,9 +230,9 @@
         if (!banner) return;
         if (!CONFIG.checkDuplicates) return;
         if (typeof count === 'undefined') {
-            banner.textContent = DUPLICATE_REGS.size + ' duplicate plate(s) found – highlighted baby blue.';
+            banner.textContent = DUPLICATE_REGS.size + ' duplicate plate(s) found - highlighted baby blue.';
         } else if (count > 0) {
-            banner.textContent = count + ' duplicate vehicle(s) on this page – highlighted baby blue.';
+            banner.textContent = count + ' duplicate vehicle(s) on this page - highlighted baby blue.';
         } else {
             banner.textContent = 'No duplicates on this page. ' + DUPLICATE_REGS.size + ' duplicate plate(s) in this operator.';
         }

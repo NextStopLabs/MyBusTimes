@@ -361,7 +361,7 @@ except ImportError:
         if is_pgbouncer:
             conn_max_age = 0
         else:
-            # Default 0 (was 60) – persistent connections are incompatible
+            # Default 0 (was 60) - persistent connections are incompatible
             # with ASGI thread-pool unless explicitly opted-in.
             conn_max_age = int(raw_age) if raw_age is not None else 0
 

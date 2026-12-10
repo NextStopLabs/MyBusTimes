@@ -1080,19 +1080,19 @@ class StructureBoard {
 
     _updateSingleContent(content) {
         if (!content.pluginIds || content.pluginIds.length < 1 || content.html === undefined) {
-            // No valid content data available – update needed.
+            // No valid content data available - update needed.
             return true;
         }
 
         let nextEl = $(`:not(template).cms-plugin.cms-plugin-${content.pluginIds[0]}.cms-plugin-start`);
 
         if (nextEl.length < 1 || content.insert) {
-            // Plugin not found, but placeholder is known – plugin was added.
+            // Plugin not found, but placeholder is known - plugin was added.
             nextEl = this._findNextElement(content.position, content.placeholder_id, content.pluginIds);
         }
 
         if (nextEl.length === 0) {
-            // Placeholder not found – update needed.
+            // Placeholder not found - update needed.
             return true;
         }
 

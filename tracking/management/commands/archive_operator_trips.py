@@ -27,7 +27,7 @@ class Command(BaseCommand):
 
     def _archive_chunk(self, trip_ids):
         self.stdout.write(
-            f"  Archiving {len(trip_ids)} trip(s) (IDs {min(trip_ids)}–{max(trip_ids)}) ...",
+            f"  Archiving {len(trip_ids)} trip(s) (IDs {min(trip_ids)}-{max(trip_ids)}) ...",
             ending=" ",
         )
         self.stdout.flush()

@@ -21,7 +21,7 @@ def _get_thread_pool_size():
         val = int(raw)
     except (TypeError, ValueError):
         val = 4
-    # Clamp to at least 1 – Coolify UI may set empty/0 which would raise ValueError in ThreadPoolExecutor
+    # Clamp to at least 1 - Coolify UI may set empty/0 which would raise ValueError in ThreadPoolExecutor
     return max(1, val)
 
 
@@ -83,7 +83,7 @@ SyncToAsync.__call__ = _call_with_bounded_executor
 
 def install_db_connection_management():
     """
-    Kept for backwards compatibility – called from mybustimes.asgi:application
+    Kept for backwards compatibility - called from mybustimes.asgi:application
     after django.setup(). Shared executor is already created at import; this
     just exposes it on the running loop for introspection and optionally sets
     it as the loop's default executor.

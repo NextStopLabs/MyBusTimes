@@ -1379,9 +1379,9 @@ def _uk_registration_codes(year):
     if year == 2001:
         return {'51'}  # The current scheme began in September 2001.
     return {
-        f'{((year - 1) % 100) + 50:02d}',  # January–February
-        f'{year % 100:02d}',                # March–August
-        f'{(year % 100) + 50:02d}',         # September–December
+        f'{((year - 1) % 100) + 50:02d}',  # January-February
+        f'{year % 100:02d}',                # March-August
+        f'{(year % 100) + 50:02d}',         # September-December
     }
 
 
