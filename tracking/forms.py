@@ -3,6 +3,7 @@ import re
 from routes.models import timetableEntry, route
 from fleet.models import fleet
 from .models import Tracking
+from tracking.models import validate_trip_log_date, trip_log_window
 from django import forms
 from datetime import datetime, date, timedelta
 from django.utils import timezone
@@ -39,6 +40,16 @@ class trackingForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         operator = kwargs.pop('operator', None)
         super().__init__(*args, **kwargs)
+
+        # Constrain the native date picker to the trip logging window
+        # (1 week back, 1 month forward).
+        min_dt, max_dt = trip_log_window()
+        fmt = "%Y-%m-%dT%H:%M"
+        for field_name in ('tracking_start_at', 'tracking_end_at'):
+            self.fields[field_name].widget.attrs.update({
+                'min': min_dt.strftime(fmt),
+                'max': max_dt.strftime(fmt),
+            })
 
         if operator:
             # Fetch and sort fleet by alphanumeric fleet_number

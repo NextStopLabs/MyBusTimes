@@ -11,6 +11,7 @@ from difflib import SequenceMatcher
 from mybustimes.http_client import get as http_get, post as http_post
 from requests import RequestException
 from datetime import date, datetime, time, timedelta
+from dateutil.relativedelta import relativedelta
 from itertools import groupby, chain
 from functools import cmp_to_key
 from collections import defaultdict
@@ -117,7 +118,7 @@ from .serializers import *
 from routes.serializers import *
 from main.models import featureToggle, update
 from main.moderation import is_feature_banned
-from tracking.models import BlockVehicleSwap, Tracking, Trip, TripArchive
+from tracking.models import BlockVehicleSwap, Tracking, Trip, TripArchive, validate_trip_log_date
 from gameData.models import *
 from words.models import bannedWord
 from words.utils import banned_words_in_text
@@ -11600,6 +11601,15 @@ def mass_log_trips(request, operator_slug):
             start_time = datetime.strptime(start_time_str, "%Y-%m-%dT%H:%M")
             current_start = make_aware(start_time)
 
+            try:
+                validate_trip_log_date(current_start)
+            except ValidationError:
+                messages.error(
+                    request,
+                    "Trips can only be logged from 1 week ago up to 1 month in the future.",
+                )
+                return redirect(request.path)
+
             if loan_window is not None:
                 min_date, max_date = loan_window
                 if min_date is not None and current_start.date() < min_date:
@@ -11627,6 +11637,20 @@ def mass_log_trips(request, operator_slug):
                 start_location = route_obj.inbound_destination
                 end_location = route_obj.inbound_destination
 
+
+            # Pre-validate the whole chain so a trip falling outside the
+            # logging window fails before anything is saved (no partial chains).
+            probe_start = current_start
+            for _ in range(trip_count):
+                try:
+                    validate_trip_log_date(probe_start)
+                except ValidationError:
+                    messages.error(
+                        request,
+                        "Trips can only be logged from 1 week ago up to 1 month in the future.",
+                    )
+                    return redirect(request.path)
+                probe_start = probe_start + timedelta(minutes=duration + break_between)
 
             for i in range(trip_count):
                 trip_start = current_start
@@ -11680,6 +11704,15 @@ def mass_log_trips(request, operator_slug):
             selected_date = datetime.strptime(date_str, "%Y-%m-%d").date()
         except (ValueError, TypeError):
             messages.error(request, "Invalid date selected for duty/running board.")
+            return redirect(request.path)
+
+        try:
+            validate_trip_log_date(selected_date)
+        except ValidationError:
+            messages.error(
+                request,
+                "Trips can only be logged from 1 week ago up to 1 month in the future.",
+            )
             return redirect(request.path)
 
         if loan_window is not None and selected_date > loan_window:
@@ -11759,6 +11792,10 @@ def mass_log_trips(request, operator_slug):
         'routes': routes,
         'current_date': current_date.strftime("%Y-%m-%d"),
         'current_date_time': timezone.now().strftime("%Y-%m-%d %H:%M"),
+        'min_date': (current_date - timedelta(days=7)).strftime("%Y-%m-%d"),
+        'max_date': (current_date + relativedelta(months=1)).strftime("%Y-%m-%d"),
+        'min_datetime': (timezone.now() - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M"),
+        'max_datetime': (timezone.now() + relativedelta(months=1)).strftime("%Y-%m-%dT%H:%M"),
     }
     return render(request, 'mass-log-trips.html', context)
 

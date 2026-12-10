@@ -4,6 +4,7 @@ from datetime import datetime, date
 from tracking.models import Trip
 from routes.models import timetableEntry, route, serviceUpdate
 from fleet.models import fleet, helper, helperPerm, ticket, loan_log_date_window # or whatever your Vehicle model is
+from tracking.models import validate_trip_log_date, trip_log_window
 from django.forms.widgets import SelectDateWidget
 from django_select2.forms import ModelSelect2Widget
 from django.contrib.auth.models import User
@@ -239,6 +240,16 @@ class ManualTripForm(forms.ModelForm):
         if self.vehicle:
             self.initial['trip_vehicle'] = self.vehicle
 
+        # Constrain the native date picker to the trip logging window
+        # (1 week back, 1 month forward).
+        min_dt, max_dt = trip_log_window()
+        fmt = "%Y-%m-%dT%H:%M"
+        for field_name in ('trip_start_at', 'trip_end_at'):
+            self.fields[field_name].widget.attrs.update({
+                'min': min_dt.strftime(fmt),
+                'max': max_dt.strftime(fmt),
+            })
+
     def clean(self):
         cleaned_data = super().clean()
         trip_start = cleaned_data.get('trip_start_at')
@@ -246,6 +257,7 @@ class ManualTripForm(forms.ModelForm):
         if trip_vehicle is not None and getattr(trip_vehicle, 'vor', False):
             raise forms.ValidationError("This vehicle is off the road (VOR) and cannot be logged.")
         if trip_start:
+            validate_trip_log_date(trip_start)
             window = loan_log_date_window(self.vehicle, self.operator)
             if window is not None:
                 min_date, max_date = window
