@@ -11914,6 +11914,12 @@ def mass_assign_single_vehicle_api(request, operator_slug):
 
         try:
             try:
+                validate_trip_log_date(selected_date)
+            except ValidationError:
+                yield f"data: {json.dumps({'type': 'done', 'success': False, 'error': 'Trips can only be logged from 1 week ago up to 1 month in the future.'})}\n\n"
+                return
+
+            try:
                 vehicle = fleet.objects.get(
                     Q(operator=operator) | Q(loan_operator=operator),
                     id=vehicle_id,
@@ -11964,6 +11970,13 @@ def mass_assign_single_vehicle_api(request, operator_slug):
             overwritten_count = 0
 
             trip_windows = build_board_trip_windows(trip_set, selected_date)
+
+            for _, start_dt, _ in trip_windows:
+                try:
+                    validate_trip_log_date(start_dt)
+                except ValidationError:
+                    yield f"data: {json.dumps({'type': 'done', 'success': False, 'error': 'Trips can only be logged from 1 week ago up to 1 month in the future.'})}\n\n"
+                    return
 
             existing_windows = []
             pending_trips = []
@@ -12095,6 +12108,14 @@ def mass_assign_batch_api(request, operator_slug):
         selected_date = datetime.strptime(date_str, "%Y-%m-%d").date()
     except ValueError:
         return JsonResponse({'success': False, 'error': 'Invalid date'}, status=400)
+
+    try:
+        validate_trip_log_date(selected_date)
+    except ValidationError:
+        return JsonResponse(
+            {'success': False, 'error': 'Trips can only be logged from 1 week ago up to 1 month in the future.'},
+            status=400,
+        )
 
     # --- NORMALISE IDS (FIXES YOUR BUG) ---
     def to_int(val):
@@ -12319,6 +12340,19 @@ def mass_assign_batch_api(request, operator_slug):
             "created": created
         })
 
+    # --- VALIDATE ALL PENDING TRIPS BEFORE ANY DB WRITE ---
+    # bulk_create() skips full_clean(), so enforce the logging window
+    # (which Trip.clean doesn't cover) + model validation here.
+    for pending in trips_to_create:
+        try:
+            validate_trip_log_date(pending.trip_start_at)
+            pending.full_clean()
+        except ValidationError as e:
+            return JsonResponse(
+                {'success': False, 'error': '; '.join(e.messages)},
+                status=400,
+            )
+
     # --- DELETE EXISTING TRIPS IF OVERRIDE ---
     # Only delete for assignments that passed validation and will actually create trips.
     try:
@@ -12400,6 +12434,8 @@ def mass_assign_boards(request, operator_slug):
         'operator': operator,
         'vehicles': vehicles,
         'current_date': timezone.now().strftime("%Y-%m-%d"),
+        'min_date': (timezone.localdate() - timedelta(days=7)).strftime("%Y-%m-%d"),
+        'max_date': (timezone.localdate() + relativedelta(months=1)).strftime("%Y-%m-%d"),
     }
     return render(request, 'mass_table_log.html', context)
 
