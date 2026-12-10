@@ -48,17 +48,40 @@ TRIP_FIELDS = (
 class Command(BaseCommand):
     help = "Cleanup finished ActiveTrip rows and precompute route/timing for trips starting soon"
 
-    def handle(self, *args, **options):
-        # Disable the web-tier statement_timeout (30s) for this bulk job which
-        # can legitimately run longer when precomputing many trips.
-        try:
-            with connection.cursor() as cur:
-                cur.execute("SET statement_timeout = 0")
-        except Exception:
-            pass
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--skip-cleanup",
+            action="store_true",
+            help="Skip ActiveTrip cleanup deletes (run them from the 5-min cleanup job instead).",
+        )
+        parser.add_argument(
+            "--cleanup-only",
+            action="store_true",
+            help="Only run cleanup deletes, skip precomputing upcoming trips.",
+        )
 
-        self.cleanup_active_trips()
-        self.precompute_upcoming_trips()
+    def handle(self, *args, **options):
+        from django.core.cache import cache
+        # Overlap protection: precompute holds the DB while building
+        # geometries; a second cron on top doubles load.
+        if not cache.add("pre_compute_tracking_lock", True, timeout=120):
+            self.stdout.write("Another precompute run is in progress, skipping.")
+            return
+        try:
+            # Disable the web-tier statement_timeout (30s) for this bulk job which
+            # can legitimately run longer when precomputing many trips.
+            try:
+                with connection.cursor() as cur:
+                    cur.execute("SET statement_timeout = 0")
+            except Exception:
+                pass
+
+            if not options.get("skip_cleanup"):
+                self.cleanup_active_trips()
+            if not options.get("cleanup_only"):
+                self.precompute_upcoming_trips()
+        finally:
+            cache.delete("pre_compute_tracking_lock")
 
     # ------------------------------------------------------------------
     # Step 1: cleanup
@@ -92,13 +115,33 @@ class Command(BaseCommand):
         #    have any of their companies tracked -- drop any precomputed
         #    rows for their vehicles so they never reach the location
         #    worker or the live map.
-        blocked_qs = ActiveTrip.objects.filter(
-            Q(trip__trip_vehicle__operator__owner__tracking_block=True)
-            | Q(trip__trip_vehicle__loan_operator__owner__tracking_block=True)
-            | Q(vehicle__operator__owner__tracking_block=True)
-            | Q(vehicle__loan_operator__owner__tracking_block=True)
-        )
-        blocked_count, _ = blocked_qs.delete()
+        #    Optimised: resolve the (usually tiny) blocked-owner set once,
+        #    then use indexed FK IN-lists instead of 4-level joins. Skipped
+        #    entirely when nobody is blocked (common case).
+        from fleet.models import MBTOperator
+        from main.models import CustomUser
+        try:
+            blocked_owner_ids = list(
+                CustomUser.objects.filter(tracking_block=True).values_list("id", flat=True)
+            )
+        except Exception:
+            blocked_owner_ids = []
+        blocked_count = 0
+        if blocked_owner_ids:
+            try:
+                blocked_operator_ids = list(
+                    MBTOperator.objects.filter(owner_id__in=blocked_owner_ids).values_list("id", flat=True)
+                )
+            except Exception:
+                blocked_operator_ids = []
+            if blocked_operator_ids:
+                blocked_qs = ActiveTrip.objects.filter(
+                    Q(vehicle__operator_id__in=blocked_operator_ids)
+                    | Q(vehicle__loan_operator_id__in=blocked_operator_ids)
+                    | Q(trip__trip_vehicle__operator_id__in=blocked_operator_ids)
+                    | Q(trip__trip_vehicle__loan_operator_id__in=blocked_operator_ids)
+                )
+                blocked_count, _ = blocked_qs.delete()
 
         self.stdout.write(
             f"Cleanup: removed {finished_count} finished/missed, "
@@ -119,19 +162,37 @@ class Command(BaseCommand):
         # Materialize up front (not .iterator()) -- we need the full set
         # in memory anyway to batch-fetch RouteStop/TimetableEntry, and
         # this is expected to be a small, bounded window of trips.
-        trips = list(
-            Trip.objects.filter(
-                trip_start_at__isnull=False,
-                trip_start_at__gte=cutoff_low,
-                trip_start_at__lte=cutoff_high,
-                trip_missed=False,
-                trip_ended=False,
-                activetrip__isnull=True,
+        # Tracking opt-out via indexed operator_id IN-lists (resolved once)
+        # instead of 4-level owner joins -- skipped entirely when nobody
+        # is blocked (common case).
+        from fleet.models import MBTOperator as _MBT
+        from main.models import CustomUser as _CU
+        try:
+            _blocked_owner_ids = list(_CU.objects.filter(tracking_block=True).values_list("id", flat=True))
+        except Exception:
+            _blocked_owner_ids = []
+        _blocked_op_ids = []
+        if _blocked_owner_ids:
+            try:
+                _blocked_op_ids = list(_MBT.objects.filter(owner_id__in=_blocked_owner_ids).values_list("id", flat=True))
+            except Exception:
+                _blocked_op_ids = []
+        trips_qs = Trip.objects.filter(
+            trip_start_at__isnull=False,
+            trip_start_at__gte=cutoff_low,
+            trip_start_at__lte=cutoff_high,
+            trip_missed=False,
+            trip_ended=False,
+            activetrip__isnull=True,
+        )
+        if _blocked_op_ids:
+            trips_qs = trips_qs.exclude(
+                trip_vehicle__operator_id__in=_blocked_op_ids
+            ).exclude(
+                trip_vehicle__loan_operator_id__in=_blocked_op_ids
             )
-            # Tracking opt-out: never precompute trips for vehicles whose
-            # operator (or loan operator) owner has tracking_block set.
-            .exclude(trip_vehicle__operator__owner__tracking_block=True)
-            .exclude(trip_vehicle__loan_operator__owner__tracking_block=True)
+        trips = list(
+            trips_qs
             # Extra safety net against the recreate-loop: even within the
             # narrow window above, don't precompute something whose
             # scheduled end has already passed -- trip_ended/trip_missed

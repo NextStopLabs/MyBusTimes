@@ -52,7 +52,9 @@ class routesListView(generics.ListCreateAPIView):
         return queryset.prefetch_related(
                 'route_operators',
                 'linked_route',
+                'linked_route__route_operators',
                 'related_route',
+                'related_route__route_operators',
                 'service_updates',
                 'service_updates__effected_route'
             )
