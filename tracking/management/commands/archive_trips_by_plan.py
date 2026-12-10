@@ -1,10 +1,9 @@
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand
 from django.db import connection
-from django.db.models import Q
+from django.db.models import Max, Min
 from django.utils import timezone
 from dateutil.relativedelta import relativedelta
 
-import datetime
 import time
 
 from fleet.models import MBTOperator, fleet
@@ -25,27 +24,10 @@ def normalize_plan(raw_plan):
     return CANONICAL_PLAN.get(plan, "free")
 
 
-def chunk_list(items, size):
-    for i in range(0, len(items), size):
-        yield items[i:i + size]
-
-
-def _as_aware(dt):
-    if dt is None:
-        return None
-    if timezone.is_naive(dt):
-        return timezone.make_aware(dt, datetime.timezone.utc)
-    return dt
-
-
-# Narrow scopes (single operator / single user) with at most this many vehicles
-# are restricted in SQL via trip_vehicle_id__in. Larger scopes use the
-# date-ordered scan with plan checks in Python.
+CHUNK_RANGE_DEFAULT = 500000
 NARROW_SCOPE_VEHICLE_LIMIT = 20000
-# Vehicle IDs resolved per bulk fleet lookup.
-VEHICLE_LOOKUP_BATCH = 10000
-# Archive IDs per single DELETE statement.
-DELETE_BATCH = 5000
+
+TMP_TABLE = "tmp_archive_vehicle_cutoff"
 
 
 class Command(BaseCommand):
@@ -55,22 +37,23 @@ class Command(BaseCommand):
         "Expected flow: all trips are first archived after 14 days "
         "(archive_old_trips --days 14), then they sit in the archive for "
         "Free=6 months, Basic=1 year, Pro=5 years before this command deletes them. "
-        "Date-driven: seeks straight to old rows via the trip_end_at index and "
-        "resolves each row's plan from a cached vehicle map, so it never issues "
-        "giant joins/counts that hit the statement timeout."
+        "Server-side chunked deletes: per-vehicle cutoffs go into a TEMP table "
+        "and each archive_id range is purged with a single DELETE, so even "
+        "100M+ row archives complete without statement timeouts."
     )
 
     def add_arguments(self, parser):
         parser.add_argument(
             "--dry-run",
             action="store_true",
-            help="Show what would be deleted without making changes.",
+            help="Count what would be deleted without making changes.",
         )
         parser.add_argument(
             "--chunk-size",
             type=int,
-            default=10000,
-            help="Archive rows scanned per query (default: 10000).",
+            default=CHUNK_RANGE_DEFAULT,
+            help="archive_id range per chunked statement (default: 500000). "
+            "Smaller = shorter statements, more of them.",
         )
         parser.add_argument(
             "--operator-code",
@@ -120,118 +103,139 @@ class Command(BaseCommand):
             "By default orphans are deleted using the Free retention window.",
         )
 
-    def _old_enough_filter(self, cutoff, only_ended=False):
-        base = Q(trip_end_at__lt=cutoff) | Q(
-            trip_end_at__isnull=True, trip_updated_at__lt=cutoff
+    # ------------------------------------------------------------------ helpers
+
+    def _table(self, model):
+        return connection.ops.quote_name(model._meta.db_table)
+
+    def _build_cutoff_temp_table(self, op_ids, cutoffs):
+        """Map every in-scope vehicle to its plan cutoff in a TEMP table."""
+        fleet_tbl = self._table(fleet)
+        op_tbl = self._table(MBTOperator)
+        user_tbl = self._table(CustomUser)
+        op_ids = list(op_ids)
+        with connection.cursor() as cursor:
+            cursor.execute(f"DROP TABLE IF EXISTS {TMP_TABLE}")
+            cursor.execute(
+                f"CREATE TEMP TABLE {TMP_TABLE} "
+                "(vehicle_id BIGINT PRIMARY KEY, cutoff TIMESTAMPTZ NOT NULL)"
+            )
+            inserted = 0
+            # Chunked IN lists: portable across backends, small statements.
+            for i in range(0, len(op_ids), 500):
+                batch = op_ids[i:i + 500]
+                placeholders = ", ".join(["%s"] * len(batch))
+                cursor.execute(
+                    f"INSERT INTO {TMP_TABLE} (vehicle_id, cutoff) "
+                    f"SELECT v.id, CASE "
+                    f"WHEN u.sub_plan IN ('pro', 'premium') THEN %s "
+                    f"WHEN u.sub_plan = 'basic' THEN %s "
+                    f"ELSE %s END "
+                    f"FROM {fleet_tbl} v "
+                    f"JOIN {op_tbl} o ON o.id = v.operator_id "
+                    f"JOIN {user_tbl} u ON u.id = o.owner_id "
+                    f"WHERE o.id IN ({placeholders})",
+                    [cutoffs["pro"], cutoffs["basic"], cutoffs["free"], *batch],
+                )
+                inserted += cursor.rowcount
+            cursor.execute(f"ANALYZE {TMP_TABLE}")
+        return inserted
+
+    def _match_condition(self, only_ended):
+        """Rows whose trip date is older than their vehicle's plan cutoff."""
+        qn = connection.ops.quote_name
+        end = qn("trip_end_at")
+        upd = qn("trip_updated_at")
+        vid = qn("trip_vehicle_id")
+        base = (
+            f"EXISTS (SELECT 1 FROM {TMP_TABLE} t "
+            f"WHERE t.vehicle_id = {vid} "
+            f"AND ({end} < t.cutoff OR "
+            f"({end} IS NULL AND {upd} < t.cutoff)))"
         )
         if only_ended:
-            return base & Q(trip_ended=True)
+            base += f" AND {qn('trip_ended')}"
         return base
 
-    def _check_date_index(self):
-        """Confirm the trip_end_at index exists before the date-driven scan.
-
-        Without it the ORDER BY trip_end_at pages would sort the whole archive
-        table and hit the statement timeout. Fail fast with a clear message.
-        """
-        table = TripArchive._meta.db_table
-        if connection.vendor != "postgresql":
-            self.stdout.write(
-                f"  (non-PostgreSQL backend, skipping index check on {table})"
-            )
-            return
+    def _stale_insert(self, lo, hi, free_cutoff):
+        """Attribute archive rows pointing at deleted vehicles to Free window."""
+        t = self._table(TripArchive)
+        v = self._table(fleet)
+        aid = connection.ops.quote_name("archive_id")
+        vid = connection.ops.quote_name("trip_vehicle_id")
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT indexname FROM pg_indexes "
-                "WHERE schemaname = ANY (current_schemas(false)) AND tablename = %s "
-                "ORDER BY indexname",
-                [table],
+                f"INSERT INTO {TMP_TABLE} (vehicle_id, cutoff) "
+                f"SELECT DISTINCT a.{vid}, %s "
+                f"FROM {t} a "
+                f"WHERE a.{aid} BETWEEN %s AND %s "
+                f"AND a.{vid} IS NOT NULL "
+                f"AND NOT EXISTS (SELECT 1 FROM {v} vv WHERE vv.id = a.{vid}) "
+                f"ON CONFLICT (vehicle_id) DO NOTHING",
+                [free_cutoff, lo, hi],
             )
-            names = [row[0] for row in cursor.fetchall()]
-        self.stdout.write(f"  indexes on {table}: {', '.join(names) or '(none found)'}")
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """SELECT 1 FROM pg_index i
-                   JOIN pg_class t ON t.oid = i.indrelid
-                   JOIN pg_namespace n ON n.oid = t.relnamespace
-                     AND n.nspname = ANY (current_schemas(false))
-                   JOIN pg_attribute a ON a.attrelid = t.oid
-                     AND a.attnum = ANY (i.indkey)
-                   WHERE t.relname = %s AND a.attname = 'trip_end_at' LIMIT 1""",
-                [table],
-            )
-            has_index = cursor.fetchone() is not None
-        if not has_index:
-            raise CommandError(
-                f"No index on {table}.trip_end_at found. The date-driven scan needs "
-                f"it (expected index tracking_tr_trip_en_bd3d1e_idx). Refusing to run "
-                f"rather than timing out on a full-table sort."
-            )
-        self.stdout.write("  trip_end_at index present, using date-driven scan.")
+            return cursor.rowcount
 
-    def _resolve_vehicles(self, vehicle_ids):
-        """Fill the vehicle -> cutoff cache. Unknown/stale IDs get orphan policy."""
-        missing = [v for v in set(vehicle_ids) if v not in self._veh_cache]
-        for batch in chunk_list(missing, VEHICLE_LOOKUP_BATCH):
-            for vid, op_id in fleet.objects.filter(id__in=batch).values_list(
-                "id", "operator_id"
-            ):
-                # None = out of scope (or filtered out) -> row is skipped.
-                self._veh_cache[vid] = self._op_cutoff.get(op_id)
-        for vid in missing:
-            # Vehicle row gone (or never existed): fall back to orphan policy,
-            # which itself may be None (= skip).
-            self._veh_cache.setdefault(vid, self._orphan_cutoff)
-
-    def _cutoff_for(self, vehicle_id):
-        if vehicle_id is None:
-            return self._orphan_cutoff
-        return self._veh_cache.get(vehicle_id)
-
-    def _flush_delete(self, archive_ids):
-        if not archive_ids:
-            return 0
-        deleted = 0
-        for batch in chunk_list(list(archive_ids), DELETE_BATCH):
-            n, _ = TripArchive.objects.filter(archive_id__in=batch).delete()
-            deleted += n
-        return deleted
-
-    def _log_progress(self, stage, scanned, matched, started):
-        elapsed = time.monotonic() - started
-        rate = scanned / elapsed if elapsed > 0 else 0
-        verb = "would delete" if self.dry_run else "deleted"
-        self.stdout.write(
-            f"  [{stage}] scanned {scanned} rows ({rate:.0f}/s, {elapsed:.0f}s) -> "
-            f"{matched} {verb} so far"
+    def _count_chunk(self, lo, hi, only_ended, restriction):
+        t = self._table(TripArchive)
+        aid = connection.ops.quote_name("archive_id")
+        vid = connection.ops.quote_name("trip_vehicle_id")
+        sql = (
+            f"SELECT COUNT(*) FROM {t} "
+            f"WHERE {aid} BETWEEN %s AND %s "
         )
+        params = [lo, hi]
+        if restriction is not None and connection.vendor == "postgresql":
+            sql += f"AND {vid} = ANY(%s) "
+            params.append(list(restriction))
+        sql += f"AND {self._match_condition(only_ended)}"
+        with connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            return cursor.fetchone()[0]
 
-    def _process_page(self, rows, date_attr):
-        """Count/delete one page of candidate rows. Returns (scanned, matched)."""
-        self._resolve_vehicles([r[1] for r in rows if r[1] is not None])
-        matched_ids = []
-        for archive_id, vehicle_id, end_at, updated_at, ended in rows:
-            if self.only_ended and not ended:
-                continue
-            cutoff = self._cutoff_for(vehicle_id)
-            if cutoff is None:
-                continue
-            row_date = _as_aware(end_at if date_attr == "end" else updated_at)
-            if row_date is None:
-                continue
-            if row_date < cutoff:
-                matched_ids.append(archive_id)
-        if self.dry_run:
-            return len(rows), len(matched_ids)
-        return len(rows), self._flush_delete(matched_ids)
+    def _delete_chunk(self, lo, hi, only_ended, restriction):
+        t = self._table(TripArchive)
+        aid = connection.ops.quote_name("archive_id")
+        vid = connection.ops.quote_name("trip_vehicle_id")
+        sql = f"DELETE FROM {t} WHERE {aid} BETWEEN %s AND %s "
+        params = [lo, hi]
+        if restriction is not None and connection.vendor == "postgresql":
+            sql += f"AND {vid} = ANY(%s) "
+            params.append(list(restriction))
+        sql += f"AND {self._match_condition(only_ended)}"
+        with connection.cursor() as cursor:
+            cursor.execute(sql, params)
+            return cursor.rowcount
+
+    def _orphan_chunk(self, lo, hi, free_cutoff, only_ended, dry_run):
+        t = self._table(TripArchive)
+        aid = connection.ops.quote_name("archive_id")
+        vid = connection.ops.quote_name("trip_vehicle_id")
+        end = connection.ops.quote_name("trip_end_at")
+        upd = connection.ops.quote_name("trip_updated_at")
+        cond = (
+            f"{aid} BETWEEN %s AND %s AND {vid} IS NULL "
+            f"AND ({end} < %s OR ({end} IS NULL AND {upd} < %s))"
+        )
+        if only_ended:
+            cond += f" AND {connection.ops.quote_name('trip_ended')}"
+        params = [lo, hi, free_cutoff, free_cutoff]
+        with connection.cursor() as cursor:
+            if dry_run:
+                cursor.execute(f"SELECT COUNT(*) FROM {t} WHERE {cond}", params)
+                return cursor.fetchone()[0]
+            cursor.execute(f"DELETE FROM {t} WHERE {cond}", params)
+            return cursor.rowcount
+
+    # ------------------------------------------------------------------ handle
 
     def handle(self, *args, **options):
-        self.verbosity = options.get("verbosity", 1)
-        self.dry_run = options["dry_run"]
-        self.only_ended = options["only_ended"]
-        page_size = options["chunk_size"]
+        dry_run = options["dry_run"]
+        only_ended = options["only_ended"]
+        chunk_range = options["chunk_size"]
         now = timezone.now()
         started = time.monotonic()
+        verb = "would be deleted" if dry_run else "deleted"
 
         retention = {
             "free": relativedelta(months=options["free_months"]),
@@ -260,7 +264,6 @@ class Command(BaseCommand):
                 return
             operators = operators.filter(owner=user)
 
-        # Group operator IDs by canonical owner plan.
         plan_operator_ids = {"free": [], "basic": [], "pro": []}
         for op_id, sub_plan in operators.values_list("id", "owner__sub_plan"):
             plan_operator_ids[normalize_plan(sub_plan)].append(op_id)
@@ -277,29 +280,15 @@ class Command(BaseCommand):
             self.stdout.write("No operators matched the given filters.")
             return
 
-        # operator_id -> its plan cutoff; vehicle cache filled lazily per page.
-        self._op_cutoff = {}
-        for plan, op_ids in plan_operator_ids.items():
-            for op_id in op_ids:
-                self._op_cutoff[op_id] = cutoffs[plan]
-        self._veh_cache = {}
-
+        all_op_ids = [op for ops in plan_operator_ids.values() for op in ops]
         narrow = bool(options["operator_code"] or options["username"])
         do_orphans = (
-            not options["skip_orphans"]
-            and "free" in plan_operator_ids
-            and not narrow
+            not options["skip_orphans"] and "free" in plan_operator_ids and not narrow
         )
-        # Orphan rows (no vehicle) fall back to the Free window when enabled,
-        # otherwise they are skipped (cached as None).
-        self._orphan_cutoff = cutoffs["free"] if do_orphans else None
-
-        # Newest cutoff bounds the scan: only rows older than this can qualify.
-        scan_bound = max(cutoffs[plan] for plan in plan_operator_ids)
 
         self.stdout.write(
-            f"Mode: {'DRY-RUN (no changes)' if self.dry_run else 'LIVE DELETE'} | "
-            f"page_size={page_size} only_ended={self.only_ended} "
+            f"Mode: {'DRY-RUN (no changes)' if dry_run else 'LIVE DELETE'} | "
+            f"chunk_range={chunk_range:,} only_ended={only_ended} "
             f"skip_orphans={options['skip_orphans']} started {now.isoformat()}"
         )
         self.stdout.write(
@@ -309,16 +298,11 @@ class Command(BaseCommand):
                 for plan in plan_operator_ids
             )
         )
-        self.stdout.write(
-            "Note: totals are running counts, not precomputed totals "
-            "(a full COUNT is what timed out before)."
-        )
-        self._check_date_index()
 
-        # Narrow scopes (one operator / one user) can be restricted in SQL.
+        # Narrow scopes (one operator / one user) get a vehicle restriction so
+        # each chunk only touches their rows via the trip_vehicle index.
         restriction = None
         if narrow:
-            all_op_ids = [op for ops in plan_operator_ids.values() for op in ops]
             vids = list(
                 fleet.objects.filter(operator_id__in=all_op_ids).values_list(
                     "id", flat=True
@@ -329,118 +313,90 @@ class Command(BaseCommand):
             )
             if not vids:
                 self.stdout.write("  no vehicles in scope, nothing to do.")
-            elif len(vids) <= NARROW_SCOPE_VEHICLE_LIMIT:
+                return
+            if len(vids) <= NARROW_SCOPE_VEHICLE_LIMIT:
                 restriction = vids
                 self.stdout.write(
-                    f"  restricting scan to these {len(vids)} vehicles in SQL"
+                    f"  restricting chunks to these {len(vids)} vehicles"
                 )
             else:
                 self.stdout.write(
-                    f"  too many vehicles for SQL restriction "
-                    f"(>{NARROW_SCOPE_VEHICLE_LIMIT}), full date scan with "
-                    f"plan checks in Python"
+                    "  too many vehicles for SQL restriction, full-range chunks"
                 )
         if not do_orphans:
             self.stdout.write("  orphan rows (no vehicle) will be skipped.")
 
-        total_scanned = 0
-        total_matched = 0
-
-        # ---- Pass 1: rows with a trip_end_at older than the newest cutoff.
-        # Pure index range scan: only deletion candidates are ever visited.
+        t0 = time.monotonic()
+        n_vehicles = self._build_cutoff_temp_table(all_op_ids, cutoffs)
         self.stdout.write(
-            f"Pass 1: trip_end_at < {scan_bound.date()} (date-index ordered) ..."
+            f"  cutoff map: {n_vehicles:,} vehicles in TEMP table "
+            f"({time.monotonic() - t0:.1f}s)"
         )
-        pass_started = time.monotonic()
-        last_end = None
-        last_id = 0
-        while True:
-            qs = TripArchive.objects.filter(trip_end_at__lt=scan_bound)
-            if restriction is not None:
-                qs = qs.filter(trip_vehicle_id__in=restriction)
-            if last_end is not None:
-                qs = qs.filter(
-                    Q(trip_end_at__gt=last_end)
-                    | Q(trip_end_at=last_end, archive_id__gt=last_id)
+
+        bounds = TripArchive.objects.aggregate(mn=Min("archive_id"), mx=Max("archive_id"))
+        if bounds["mn"] is None:
+            self.stdout.write("Archive table is empty, nothing to do.")
+            return
+        mn, mx = bounds["mn"], bounds["mx"]
+        n_chunks = (mx - mn) // chunk_range + 1
+        self.stdout.write(
+            f"  archive_id range {mn:,}..{mx:,} in {n_chunks} chunk(s) of up to "
+            f"{chunk_range:,} ids"
+        )
+
+        total = 0
+        chunk_no = 0
+        for lo in range(mn, mx + 1, chunk_range):
+            chunk_no += 1
+            hi = min(lo + chunk_range - 1, mx)
+            c0 = time.monotonic()
+            # Attribute rows whose vehicle was deleted since the map was built.
+            if not narrow:
+                self._stale_insert(lo, hi, cutoffs["free"])
+            if dry_run:
+                n = self._count_chunk(lo, hi, only_ended, restriction)
+            else:
+                n = self._delete_chunk(lo, hi, only_ended, restriction)
+            total += n
+            dt = time.monotonic() - c0
+            elapsed = time.monotonic() - started
+            rate = total / elapsed if elapsed > 0 else 0
+            remaining = n_chunks - chunk_no
+            eta = remaining * (elapsed / chunk_no) if chunk_no else 0
+            self.stdout.write(
+                f"  chunk {chunk_no}/{n_chunks} ids {lo:,}-{hi:,}: "
+                f"+{n:,} {verb} ({dt:.1f}s, total {total:,}, "
+                f"{rate:,.0f}/s, ETA {eta / 60:.0f}m)"
+            )
+
+        if do_orphans:
+            self.stdout.write("Orphan pass: rows with no vehicle (Free window) ...")
+            orphan_total = 0
+            chunk_no = 0
+            for lo in range(mn, mx + 1, chunk_range):
+                chunk_no += 1
+                hi = min(lo + chunk_range - 1, mx)
+                n = self._orphan_chunk(
+                    lo, hi, cutoffs["free"], only_ended, dry_run
                 )
-            rows = list(
-                qs.order_by("trip_end_at", "archive_id")
-                .values_list(
-                    "archive_id",
-                    "trip_vehicle_id",
-                    "trip_end_at",
-                    "trip_updated_at",
-                    "trip_ended",
-                )[:page_size]
-            )
-            if not rows:
-                break
-            last_end = _as_aware(rows[-1][2])
-            last_id = rows[-1][0]
-            scanned, matched = self._process_page(rows, "end")
-            total_scanned += scanned
-            total_matched += matched
-            self._log_progress("pass1", total_scanned, total_matched, pass_started)
-        self.stdout.write(
-            f"  [pass1] done: {total_matched} "
-            f"{'would be deleted' if self.dry_run else 'deleted'} "
-            f"({time.monotonic() - pass_started:.0f}s)"
-        )
+                orphan_total += n
+                if n:
+                    self.stdout.write(
+                        f"  orphan chunk {chunk_no}/{n_chunks}: +{n:,} {verb} "
+                        f"(total orphans {orphan_total:,})"
+                    )
+            total += orphan_total
 
-        # ---- Pass 2: rows with no trip_end_at (uses trip_updated_at instead).
-        # NULL end dates live in the same btree, so this stays index-assisted.
-        self.stdout.write(
-            f"Pass 2: trip_end_at IS NULL and trip_updated_at < {scan_bound.date()} ..."
-        )
-        pass_started = time.monotonic()
-        pass_scanned = 0
-        pass_matched = 0
-        last_null_id = 0
-        while True:
-            qs = TripArchive.objects.filter(
-                trip_end_at__isnull=True, trip_updated_at__lt=scan_bound
-            )
-            if restriction is not None:
-                qs = qs.filter(trip_vehicle_id__in=restriction)
-            if last_null_id:
-                qs = qs.filter(archive_id__gt=last_null_id)
-            rows = list(
-                qs.order_by("archive_id")
-                .values_list(
-                    "archive_id",
-                    "trip_vehicle_id",
-                    "trip_end_at",
-                    "trip_updated_at",
-                    "trip_ended",
-                )[:page_size]
-            )
-            if not rows:
-                break
-            last_null_id = rows[-1][0]
-            scanned, matched = self._process_page(rows, "updated")
-            pass_scanned += scanned
-            pass_matched += matched
-            total_scanned += scanned
-            total_matched += matched
-            self._log_progress(
-                "pass2", pass_scanned, pass_matched, pass_started
-            )
-        self.stdout.write(
-            f"  [pass2] done: {pass_matched} "
-            f"{'would be deleted' if self.dry_run else 'deleted'} "
-            f"({time.monotonic() - pass_started:.0f}s)"
-        )
+        with connection.cursor() as cursor:
+            cursor.execute(f"DROP TABLE IF EXISTS {TMP_TABLE}")
 
         self.stdout.write(
             f"Finished in {time.monotonic() - started:.0f}s. "
-            f"Scanned {total_scanned} candidate rows, total {total_matched} "
-            f"{'would be deleted' if self.dry_run else 'deleted'}."
+            f"Total: {total:,} archived trip(s) {verb}."
         )
-        if self.dry_run:
+        if dry_run:
             self.stdout.write(self.style.WARNING("Dry run - no changes made"))
         else:
             self.stdout.write(
-                self.style.SUCCESS(
-                    f"Done. {total_matched} archived trip(s) deleted."
-                )
+                self.style.SUCCESS(f"Done. {total:,} archived trip(s) deleted.")
             )
