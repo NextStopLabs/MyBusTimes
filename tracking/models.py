@@ -2,13 +2,59 @@ import json
 
 from django.db import models
 from simple_history.models import HistoricalRecords
+from dateutil.relativedelta import relativedelta
 from fleet.models import fleet
 from routes.models import route, duty
 from gameData.models import game
 from django.utils import timezone
-from datetime import timedelta
+from datetime import timedelta, date, datetime
 from main.models import CustomUser
 from django.core.exceptions import ValidationError
+
+# Trips may only be logged within this window relative to now:
+# up to 1 week in the past and up to 1 calendar month in the future.
+TRIP_LOG_MAX_PAST_DAYS = 7
+TRIP_LOG_MAX_FUTURE_MONTHS = 1
+
+
+def trip_log_window(now=None):
+    """Return (min_datetime, max_datetime) within which trips may be logged."""
+    now = now or timezone.now()
+    return (
+        now - timedelta(days=TRIP_LOG_MAX_PAST_DAYS),
+        now + relativedelta(months=TRIP_LOG_MAX_FUTURE_MONTHS),
+    )
+
+
+def validate_trip_log_date(value, field_name="trip_start_at"):
+    """Raise ValidationError if a trip date falls outside the logging window.
+
+    Accepts datetimes (naive values are assumed to be in the current timezone)
+    or plain dates. Returns the value unchanged when valid; silently passes
+    None through so required-field handling stays with the caller.
+    """
+    if value is None:
+        return value
+    now = timezone.now()
+    if isinstance(value, datetime):
+        if timezone.is_naive(value):
+            value = timezone.make_aware(value, timezone.get_current_timezone())
+        min_dt, max_dt = trip_log_window(now)
+        in_window = min_dt <= value <= max_dt
+    elif isinstance(value, date):
+        min_d = (now - timedelta(days=TRIP_LOG_MAX_PAST_DAYS)).date()
+        max_d = (now + relativedelta(months=TRIP_LOG_MAX_FUTURE_MONTHS)).date()
+        in_window = min_d <= value <= max_d
+    else:
+        raise ValidationError({field_name: "Invalid date."})
+    if not in_window:
+        raise ValidationError({
+            field_name: (
+                "Trips can only be logged from 1 week ago "
+                "up to 1 month in the future."
+            )
+        })
+    return value
 
 def default_tracking_data():
     return {

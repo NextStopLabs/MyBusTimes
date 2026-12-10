@@ -219,6 +219,14 @@ def StartNewTripView(request):
     if trip_end <= trip_start:
         return JsonResponse({"error": "trip_end_date_time must be after trip start"}, status=400)
 
+    try:
+        validate_trip_log_date(trip_start)
+    except ValidationError:
+        return JsonResponse(
+            {"error": "Trips can only be logged from 1 week ago up to 1 month in the future."},
+            status=400,
+        )
+
     trip = Trip.objects.create(
         trip_vehicle=vehicle,
         trip_route=route_obj,
@@ -312,6 +320,13 @@ def create_tracking_template(request, operator_slug):
             return JsonResponse({"success": False, "error": "Tracking is disabled for this operator."}, status=403)
 
         if form.is_valid():
+            try:
+                validate_trip_log_date(form.cleaned_data.get('tracking_start_at'))
+            except ValidationError:
+                return JsonResponse(
+                    {"success": False, "error": "Trips can only be logged from 1 week ago up to 1 month in the future."},
+                    status=400,
+                )
             trip = Trip.objects.create(
                 trip_vehicle=vehicle,
                 trip_route=route_obj,
