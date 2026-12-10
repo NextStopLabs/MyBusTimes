@@ -38,6 +38,7 @@ from django.views.decorators.http import require_POST, require_http_methods
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.cache import cache_page
+from django.utils.decorators import method_decorator
 from django.db import transaction
 from django.db.models import Q, Prefetch, Sum
 from django.core.cache import cache
@@ -1742,6 +1743,7 @@ def status(request):
     }
     return render(request, 'status.html', context)
 
+@method_decorator(cache_page(60 * 5), name='dispatch')
 class siteUpdateListView(ListAPIView):
     queryset = siteUpdate.objects.all()
     serializer_class = siteUpdateSerializer
@@ -2693,6 +2695,10 @@ def online_members(request):
     if request.method != "GET":  # this is for your frontend
         return JsonResponse({"error": "Only GET allowed"}, status=405)
 
+    cached = cache.get("online_members")
+    if cached is not None:
+        return JsonResponse(cached)
+
     GUILD_ID = settings.DISCORD_GUILD_ID
     DISCORD_BOT_TOKEN = settings.DISCORD_BOT_TOKEN
 
@@ -2732,12 +2738,19 @@ def online_members(request):
 
     total_mbt_members = User.objects.filter(is_active=True).count()
 
-    return JsonResponse({
+    data = {
         "total_discord_members": total_discord_members,
         "online_discord_members": online_discord_members,
         "total_mbt_members": total_mbt_members,
         "online_mbt_members": online_mbt_members,
-    })
+    }
+    # Cache for 5 minutes in redis; cache Discord failures only briefly
+    # so an outage recovers quickly instead of sticking for the full TTL.
+    if total_discord_members == -1 or online_discord_members == -1:
+        cache.set("online_members", data, 60)
+    else:
+        cache.set("online_members", data, 300)
+    return JsonResponse(data)
 
 
 @require_GET
@@ -2749,7 +2762,7 @@ def site_member_counts(request):
             "online_users_count": User.objects.filter(last_active__gte=cutoff, is_active=True).count(),
             "total_users_count": User.objects.filter(is_active=True).count(),
         }
-        cache.set("site_member_counts", counts, 60)
+        cache.set("site_member_counts", counts, 300)
 
     return JsonResponse(counts)
 
