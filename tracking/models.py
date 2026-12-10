@@ -134,6 +134,7 @@ class TripArchive(models.Model):
         indexes = [
             models.Index(fields=['original_trip_id']),
             models.Index(fields=['-trip_end_at']),
+            models.Index(fields=['trip_vehicle', 'trip_end_at'], name='triparchive_vehicle_end_idx'),
         ]
 
 
