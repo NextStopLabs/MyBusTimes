@@ -270,7 +270,7 @@ class Command(BaseCommand):
         # 40k ids, no per-row handling.
         cleared = 0
         if not skip_stale_clear:
-            cleared, _ = Fleet.objects.filter(
+            cleared = Fleet.objects.filter(
                 current_trip__isnull=False
             ).exclude(
                 id__in=ActiveTrip.objects.values("vehicle_id")
