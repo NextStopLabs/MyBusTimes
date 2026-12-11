@@ -1109,9 +1109,14 @@
 
     try {
       let stops = [];
-      let url = `https://stops.mybustimes.cc/api/stops/?bbox=${bbox}`;
+      // Same-origin proxy avoids CORS issues with stops.mybustimes.cc
+      let url = `/api/stops/?bbox=${bbox}`;
       // Follow pagination (API returns {count, next, results}) - cap pages to avoid huge loads
       for (let page = 0; page < 10 && url; page++) {
+        // Normalise any absolute upstream pagination URL to same-origin
+        if (url.includes('stops.mybustimes.cc')) {
+          try { url = '/api/stops/' + new URL(url).search; } catch {}
+        }
         const res = await fetch(url);
         const data = await res.json();
         const pageStops = Array.isArray(data) ? data : (data.results || data.features || []);

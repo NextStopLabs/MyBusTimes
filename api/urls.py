@@ -34,6 +34,7 @@ urlpatterns = [
 
     path("valhalla/route/", valhalla_proxy, name="valhalla_proxy"),
     path("orr/route/", orr_proxy, name="orr_proxy"),
+    path("stops/", ratelimit(key='ip', method='GET', rate='100/s')(stops_proxy), name="stops_proxy"),
     
     path("operator/<str:operator_slug>/create-duty/", ratelimit(key='ip', method='POST', rate='10/s')(create_duty_from_timetable_api), name="create-duty-api"),
 

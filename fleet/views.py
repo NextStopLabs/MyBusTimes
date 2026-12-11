@@ -9966,6 +9966,62 @@ def orr_proxy(request):
     except ValueError:
         return HttpResponse(r.text, status=r.status_code)
 
+
+def stops_proxy(request):
+    """Same-origin proxy for the stops API to avoid browser CORS issues.
+
+    Forwards GET querystring (e.g. ?bbox=minLon,minLat,maxLon,maxLat) to
+    https://stops.mybustimes.cc/api/stops/ and rewrites paginated
+    ``next``/``previous`` URLs to same-origin so frontend pagination
+    never touches the cross-origin host directly.
+    """
+    from urllib.parse import urlparse, urlunparse
+
+    upstream_base = getattr(
+        settings, "STOPS_API_URL", "https://stops.mybustimes.cc/api/stops/"
+    )
+    query = request.META.get("QUERY_STRING", "")
+    url = upstream_base + (f"?{query}" if query else "")
+
+    try:
+        r = http_get(url, headers={"Accept": "application/json"}, timeout=15)
+    except Exception as e:
+        return JsonResponse({"error": f"Stops proxy request failed: {e}"}, status=502)
+
+    try:
+        data = r.json()
+    except ValueError:
+        return HttpResponse(
+            r.content, status=r.status_code, content_type="application/json"
+        )
+
+    def _rewrite_pagination(u):
+        if not u:
+            return u
+        try:
+            parsed = urlparse(u)
+            # Only rewrite URLs pointing at the upstream stops host
+            if "stops.mybustimes.cc" in (parsed.netloc or ""):
+                # Keep path after /api/stops/ and query, serve via same-origin
+                new_path = parsed.path
+                # Normalise to our proxy path /api/stops/
+                if "/api/stops" in new_path:
+                    new_path = new_path[new_path.index("/api/stops"):]
+                else:
+                    new_path = "/api/stops/"
+                rebuilt = urlunparse(("", "", new_path, "", parsed.query, ""))
+                return rebuilt
+            return u
+        except Exception:
+            return u
+
+    if isinstance(data, dict):
+        for key in ("next", "previous"):
+            if data.get(key):
+                data[key] = _rewrite_pagination(data[key])
+
+    return JsonResponse(data, safe=False, status=r.status_code)
+
 @login_required
 @require_http_methods(["GET", "POST"])
 def route_add_stops(request, operator_slug, route_id, direction):
