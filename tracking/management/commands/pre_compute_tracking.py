@@ -269,6 +269,18 @@ class Command(BaseCommand):
                 geometry_cache[route_stop.pk] = self.build_route_geometry(route_stop)
             snapped_route = geometry_cache[route_stop.pk]
 
+            # Pre-sort the distance/time timeline once here so the
+            # location worker doesn't rebuild + sort it on every tick for
+            # the lifetime of the trip. Stored inside track_route (no
+            # migration needed); the worker uses it if present and falls
+            # back to building it for legacy rows. Shallow-copy so the
+            # per-route cached geometry isn't mutated with per-trip times.
+            timeline = self.build_timeline(snapped_route, timing)
+            if timeline and len(timeline) >= 2:
+                track_route = {**snapped_route, "timeline": timeline}
+            else:
+                track_route = snapped_route
+
             to_create.append(
                 ActiveTrip(
                     trip_id=trip.trip_id,
@@ -277,7 +289,7 @@ class Command(BaseCommand):
                     end_datetime=trip.trip_end_at,
                     starts_at=trip.trip_start_location,
                     ends_at=trip.trip_end_location,
-                    track_route=snapped_route,
+                    track_route=track_route,
                     track_timing=timing,
                 )
             )
@@ -475,6 +487,36 @@ class Command(BaseCommand):
             }
 
         return timing or None
+
+    def build_timeline(self, snapped_route, timing):
+        """Pre-sorted [[distance_m, epoch_ts], ...] for the location worker.
+
+        The worker previously rebuilt this from track_timing + stops and
+        sorted it on EVERY tick for EVERY trip. Sorting once at precompute
+        turns per-tick work from O(S log S + dict walk) into O(log S).
+        Returns [] when unsalvageable (worker falls back to legacy path).
+        """
+        try:
+            stops = (snapped_route or {}).get("stops") or []
+            timeline = []
+            for m in stops:
+                name = m.get("name")
+                if not name:
+                    continue
+                te = timing.get(name)
+                if not te:
+                    continue
+                ts = te.get("scheduled_at_ts")
+                if ts is None:
+                    continue
+                try:
+                    timeline.append([float(m.get("distance_m", 0.0)), float(ts)])
+                except (TypeError, ValueError):
+                    continue
+            timeline.sort(key=lambda p: p[1])
+            return timeline
+        except Exception:
+            return []
 
     def build_route_geometry(self, route_stop):
         """
