@@ -674,23 +674,27 @@
     }
 
     const b = map.getBounds();
-    const query = new URLSearchParams({
-      ymax: b.getNorth(),
-      ymin: b.getSouth(),
-      xmax: b.getEast(),
-      xmin: b.getWest()
-    }).toString();
+    const bbox = `${b.getWest()},${b.getSouth()},${b.getEast()},${b.getNorth()}`;
 
     try {
-      const res = await fetch(`https://stops.mybustimes.cc/api/stops?${query}`);
-      const data = await res.json();
-      const stops = Array.isArray(data) ? data : (data.features || []);
+      let stops = [];
+      let url = `https://stops.mybustimes.cc/api/stops/?bbox=${bbox}`;
+      // Follow pagination (API returns {count, next, results}) - cap pages to avoid huge loads
+      for (let page = 0; page < 10 && url; page++) {
+        const res = await fetch(url);
+        const data = await res.json();
+        const pageStops = Array.isArray(data) ? data : (data.results || data.features || []);
+        stops = stops.concat(pageStops);
+        url = (!Array.isArray(data) && data.next) ? data.next : null;
+        if (Array.isArray(data) || !data.next) break;
+      }
       clearMarkers(stopMarkers);
 
       for (const s of stops) {
-        const lat = s.lat;
-        const lng = s.lon;
-        const name = s.properties?.name || s.name || `Stop ${lat.toFixed(4)},${lng.toFixed(4)}`;
+        const lat = parseFloat(s.latitude ?? s.lat);
+        const lng = parseFloat(s.longitude ?? s.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const name = s.name || s.properties?.name || `Stop ${lat.toFixed(4)},${lng.toFixed(4)}`;
 
         const el = document.createElement('div');
         el.className = 'stop-marker';
