@@ -12087,10 +12087,17 @@ def mass_assign_single_vehicle_api(request, operator_slug):
 @login_required
 @require_http_methods(["POST"])
 def mass_assign_batch_api(request, operator_slug):
+    _t0 = now()
+    _timings = {}
+
+    def _mark(stage):
+        _timings[stage] = (now() - _t0).total_seconds()
+
     operator = get_object_or_404(MBTOperator, operator_slug=operator_slug)
 
     if not _can_mass_log_for_operator(request.user, operator):
         return JsonResponse({'success': False, 'error': "Permission denied."}, status=403)
+    _mark("auth")
 
     try:
         body = json.loads(request.body)
@@ -12152,7 +12159,7 @@ def mass_assign_batch_api(request, operator_slug):
         )
     }
 
-    # --- BULK FETCH BOARDS + TRIPS ---
+    # --- BULK FETCH BOARDS + TRIPS (+ running days, to avoid per-board queries) ---
     boards_qs = (
         duty.objects
         .filter(id__in=board_ids, duty_operator=operator)
@@ -12160,11 +12167,17 @@ def mass_assign_batch_api(request, operator_slug):
             Prefetch(
                 "duty_trips",
                 queryset=dutyTrip.objects.select_related("route_link").order_by("id")
-            )
+            ),
+            Prefetch("duty_day"),
         )
     )
 
     boards_map = {b.id: b for b in boards_qs}
+    # Day names each board runs on, from the prefetched M2M (no extra queries).
+    board_day_names = {
+        b.id: {d.name for d in b.duty_day.all()}
+        for b in boards_map.values()
+    }
 
     results = []
     trips_to_create = []
@@ -12176,14 +12189,15 @@ def mass_assign_batch_api(request, operator_slug):
         Trip.objects.filter(
             trip_vehicle_id__in=vehicle_ids,
             trip_start_at__range=(start_of_day, end_of_day),
-        ).values_list("trip_vehicle_id", flat=True)
+        ).values_list("trip_vehicle_id", flat=True).distinct()
     ) if vehicle_ids else set()
     boards_with_existing_trips = set(
         Trip.objects.filter(
             trip_board_id__in=board_ids,
             trip_start_at__range=(start_of_day, end_of_day),
-        ).values_list("trip_board_id", flat=True)
+        ).values_list("trip_board_id", flat=True).distinct()
     ) if board_ids else set()
+    _mark("fetches")
     seen_vehicle_ids = set()
     seen_board_ids = set()
     accepted_vehicle_ids = set()
@@ -12270,11 +12284,14 @@ def mass_assign_batch_api(request, operator_slug):
             continue
 
         if board_obj.board_type == "running-boards":
-            if not running_board_runs_on_date(board_obj, selected_date):
+            # Uses the prefetched duty_day M2M (no extra query per board).
+            day_names = board_day_names.get(board_id, set())
+            if selected_date.strftime("%A") not in day_names:
+                listed_days = ", ".join(sorted(day_names)) if day_names else "no days"
                 results.append({
                     "vehicle_id": vehicle_id,
                     "success": False,
-                    "error": running_board_day_error(board_obj, selected_date)
+                    "error": f"{board_obj.duty_name} cannot be assigned on {selected_date.strftime('%A')}; it is listed for {listed_days}."
                 })
                 continue
             if not running_board_active_on_date(board_obj, selected_date):
@@ -12343,9 +12360,20 @@ def mass_assign_batch_api(request, operator_slug):
     # --- VALIDATE ALL PENDING TRIPS BEFORE ANY DB WRITE ---
     # bulk_create() skips full_clean(), so enforce the logging window
     # (which Trip.clean doesn't cover) + model validation here.
+    # The logging window is one contiguous interval, so checking the
+    # earliest and latest trip starts covers every pending trip
+    # (this matches the previous per-trip start check exactly).
+    if trips_to_create:
+        try:
+            validate_trip_log_date(min(t.trip_start_at for t in trips_to_create))
+            validate_trip_log_date(max(t.trip_start_at for t in trips_to_create))
+        except ValidationError as e:
+            return JsonResponse(
+                {'success': False, 'error': '; '.join(e.messages)},
+                status=400,
+            )
     for pending in trips_to_create:
         try:
-            validate_trip_log_date(pending.trip_start_at)
             pending.full_clean()
         except ValidationError as e:
             return JsonResponse(
@@ -12355,31 +12383,34 @@ def mass_assign_batch_api(request, operator_slug):
 
     # --- DELETE EXISTING TRIPS IF OVERRIDE ---
     # Only delete for assignments that passed validation and will actually create trips.
+    # A single query covers both directions (the union of the two old deletes).
+    _mark("build")
     try:
         with transaction.atomic():
             if override_existing and (accepted_vehicle_ids or accepted_board_ids):
-                start_of_day = make_aware(datetime.combine(selected_date, time.min))
-                end_of_day = make_aware(datetime.combine(selected_date, time.max))
-                if accepted_vehicle_ids:
-                    Trip.objects.filter(
-                        trip_vehicle_id__in=accepted_vehicle_ids,
-                        trip_start_at__range=(start_of_day, end_of_day)
-                    ).delete()
-                if accepted_board_ids:
-                    Trip.objects.filter(
-                        trip_board_id__in=accepted_board_ids,
-                        trip_start_at__range=(start_of_day, end_of_day)
-                    ).delete()
+                Trip.objects.filter(
+                    Q(trip_vehicle_id__in=accepted_vehicle_ids)
+                    | Q(trip_board_id__in=accepted_board_ids),
+                    trip_start_at__range=(start_of_day, end_of_day)
+                ).delete()
+            _mark("delete")
 
             Trip.objects.bulk_create(
                 trips_to_create,
                 batch_size=1000
             )
+            _mark("bulk_create")
     except Exception as e:
         return JsonResponse({
             "success": False,
             "error": str(e)
         }, status=500)
+
+    logger.info(
+        "mass_assign_batch_api operator=%s n=%d override=%s trips=%d timings=%s",
+        operator_slug, len(normalised_assignments), override_existing,
+        len(trips_to_create), _timings,
+    )
 
     return JsonResponse({
         "success": True,
