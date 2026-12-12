@@ -33,10 +33,12 @@
     box-sizing: border-box;
   }
   .sp-shell {
-    display: block;
+    display: flex;
+    align-items: stretch;
     width: 100%;
-    min-height: 100vh;
-    min-height: 100dvh;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
     color: var(--sp-ink);
     background: var(--sp-bg);
   }
@@ -65,16 +67,13 @@
     min-height: 0 !important;
   }
   .sp-side {
-    position: fixed;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: var(--sp-rail);
-    z-index: 60;
+    flex: 0 0 var(--sp-rail);
+    min-height: 0;
     border-right: 1px solid var(--sp-border);
     background: var(--sp-surface);
     padding: 1rem 0.75rem;
     overflow-y: auto;
+    overflow-x: hidden;
     display: flex;
     flex-direction: column;
   }
@@ -136,10 +135,11 @@
     color: var(--sp-link);
   }
   .sp-main {
+    flex: 1 1 auto;
     min-width: 0;
-    min-height: 100vh;
-    min-height: 100dvh;
-    margin-left: var(--sp-rail);
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
     padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 3rem;
   }
   .sp-topbar {
@@ -577,23 +577,18 @@
 
   @media (max-width: 60rem) {
     .sp-shell {
-      display: block;
+      flex-direction: column;
     }
     .sp-side {
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: auto;
-      width: auto;
-      height: 3.25rem;
+      flex: 0 0 auto;
       flex-direction: row;
       align-items: center;
       gap: 0.75rem;
       border-right: 0;
       border-bottom: 1px solid var(--sp-border);
-      padding: 0 0.75rem;
-      overflow: visible;
+      padding: 0.5rem 0.75rem;
+      overflow-y: visible;
+      overflow-x: hidden;
     }
     .sp-brand {
       padding: 0;
@@ -623,8 +618,7 @@
       display: none;
     }
     .sp-main {
-      margin-left: 0;
-      padding-top: 4.25rem;
+      padding-top: 1rem;
     }
   }
 </style>
