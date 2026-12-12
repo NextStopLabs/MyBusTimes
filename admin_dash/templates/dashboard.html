@@ -2,89 +2,111 @@
 
 {% block title %}Dashboard{% endblock %}
 
-{% block content %}
-<div class="d-flex flex-column flex-md-row justify-content-between mt-3">
-    <div class="card flex-fill mb-2 mb-md-0 custom-card">
-        <div class="card-body">
-            <h5 class="card-title">Total Users</h5>
-            <p class="card-text">Total Users: {{ user_count }}</p>
-        </div>
-    </div>
-    <div class="card flex-fill mb-2 mb-md-0 custom-card">
-        <div class="card-body">
-            <h5 class="card-title">Active Users (Last 15 minutes)</h5>
-            <p class="card-text">Active Users: {{ active_user_count }}</p>
-        </div>
-    </div>
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="/">Home</a> › Staff</p>
+    <h1 class="sp-title">Dashboard</h1>
+  </div>
 </div>
 
-<div class="d-flex flex-column flex-md-row justify-content-between mt-3">
-    <div class="card flex-fill mb-2 mb-md-0 full-width-card">
-        <div class="card-body">
-            <h5 class="card-title">User Joins per day</h5>
-            <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-            <form method="get" id="periodForm">
-                <select name="period" onchange="document.getElementById('periodForm').submit()">
-                    <option value="this_week" {% if current_period == 'this_week' %}selected{% endif %}>This Week
-                    </option>
-                    <option value="last_week" {% if current_period == 'last_week' %}selected{% endif %}>Last Week
-                    </option>
-                    <option value="this_month" {% if current_period == 'this_month' %}selected{% endif %}>This Month
-                    </option>
-                    <option value="last_month" {% if current_period == 'last_month' %}selected{% endif %}>Last Month
-                    </option>
-                    <option value="this_year" {% if current_period == 'this_year' %}selected{% endif %}>This Year
-                    </option>
-                    <option value="last_year" {% if current_period == 'last_year' %}selected{% endif %}>Last Year
-                    </option>
-                    <option value="all" {% if current_period == 'all' %}selected{% endif %}>All Time</option>
-                </select>
-            </form>
-
-            <canvas id="userJoinChart" width="600" height="300"></canvas>
-
-            <script>
-                const userJoinData = {{ user_joins_per_day | safe }};
-
-                const labels = userJoinData.map(entry => entry.day);
-                const counts = userJoinData.map(entry => entry.count);
-
-                const ctx = document.getElementById("userJoinChart").getContext("2d");
-                new Chart(ctx, {
-                    type: "line",
-                    data: {
-                        labels: labels,
-                        datasets: [{
-                            label: "Users Joined",
-                            data: counts,
-                            borderColor: "#1565C0",
-                            backgroundColor: "rgba(13, 71, 161, 0.61)",
-                            fill: true,
-                            tension: 0.3
-                        }]
-                    },
-                    options: {
-                        responsive: true,
-                        scales: {
-                            x: {
-                                title: {
-                                    display: true,
-                                    text: "Date"
-                                }
-                            },
-                            y: {
-                                beginAtZero: true,
-                                title: {
-                                    display: true,
-                                    text: "Users Joined"
-                                }
-                            }
-                        }
-                    }
-                });
-            </script>
-        </div>
-    </div>
+<div class="sp-stat-grid">
+  <div class="sp-stat"><b>{{ user_count }}</b><span>users</span></div>
+  <div class="sp-stat"><b>{{ active_user_count }}</b><span>online now</span></div>
+  <div class="sp-stat"><b>{{ signups_today }}</b><span>signed up today</span></div>
+  <div class="sp-stat"><b>{{ queues_total|default:0 }}{% if open_ticket_count %} + {{ open_ticket_count }}{% endif %}</b><span>queues + open tickets</span></div>
+  <div class="sp-stat"><b>{{ warning_count }}</b><span>warnings / 24h</span></div>
 </div>
 
+<div class="sp-grid">
+  <div class="sp-card">
+    <h2>Needs review</h2>
+    {% if queues %}
+    <ul class="sp-list">
+      {% for q in queues %}
+      <li class="sp-list-row">
+        <span class="sp-grow">
+          {% if q.count %}<a href="{{ q.url }}"><strong>{{ q.count }} {{ q.label }}</strong></a>{% else %}<span class="sp-dim">0 {{ q.label }}</span>{% endif %}
+          {% if q.oldest %}<span class="sp-dim"> · oldest {{ q.oldest|timesince }} ago</span>{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+      <li class="sp-list-row">
+        <span class="sp-grow">
+          {% if open_ticket_count %}<a href="/tickets/"><strong>{{ open_ticket_count }} open tickets</strong></a>{% else %}<span class="sp-dim">0 open tickets</span>{% endif %}
+        </span>
+      </li>
+    </ul>
+    {% if queues_total == 0 and not open_ticket_count %}
+    <div class="sp-empty">All clear.</div>
+    {% endif %}
+    {% else %}
+    <div class="sp-empty">No queues for your role.</div>
+    {% endif %}
+  </div>
+
+  <div class="sp-card">
+    <h2>Warnings / 24h</h2>
+    {% if recent_warnings %}
+    <ul class="sp-list">
+      {% for w in recent_warnings %}
+      <li class="sp-list-row">
+        <span class="sp-grow">
+          <a href="/admin/user/{{ w.user.id }}/actions/">{{ w.user.username }}</a>
+          <span class="sp-badge sp-badge-warn">+{{ w.points }}</span>
+          {{ w.reason|default:"Warning"|truncatechars:100 }}
+          <span class="sp-dim"> · {{ w.created_at|timesince }} ago{% if w.created_by %} by {{ w.created_by.username }}{% endif %}</span>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="sp-empty">None.</div>
+    {% endif %}
+  </div>
+
+  {% if open_tickets %}
+  <div class="sp-card">
+    <h2>Newest open tickets</h2>
+    <ul class="sp-list">
+      {% for t in open_tickets %}
+      <li class="sp-list-row">
+        <span class="sp-grow">
+          <a href="/tickets/{{ t.id }}/">{{ t.title|default:"Ticket"|truncatechars:80 }}</a>
+          <span class="sp-dim"> · {% if t.user %}{{ t.user.username }}{% else %}{{ t.sender_email|default:"-" }}{% endif %} · {{ t.created_at|timesince }} ago</span>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+</div>
+
+<div class="sp-card" style="margin-top:1rem;">
+  <h2>User growth</h2>
+  <form method="get" class="sp-toolbar">
+    <select name="period" class="sp-select" onchange="this.form.submit()">
+      <option value="this_week" {% if current_period == 'this_week' %}selected{% endif %}>This week</option>
+      <option value="last_week" {% if current_period == 'last_week' %}selected{% endif %}>Last week</option>
+      <option value="this_month" {% if current_period == 'this_month' %}selected{% endif %}>This month</option>
+      <option value="last_month" {% if current_period == 'last_month' %}selected{% endif %}>Last month</option>
+      <option value="this_year" {% if current_period == 'this_year' %}selected{% endif %}>This year</option>
+      <option value="last_year" {% if current_period == 'last_year' %}selected{% endif %}>Last year</option>
+      <option value="all" {% if current_period == 'all' %}selected{% endif %}>All time</option>
+    </select>
+  </form>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <canvas id="userJoinChart" width="600" height="260"></canvas>
+  <script>
+    const userJoinData = {{ user_joins_per_day | safe }};
+    new Chart(document.getElementById("userJoinChart"), {
+      type: "line",
+      data: {
+        labels: userJoinData.map(e => e.day),
+        datasets: [{ label: "Users joined", data: userJoinData.map(e => e.count), borderColor: "#4c8dff", backgroundColor: "rgba(76,141,255,.25)", fill: true, tension: 0.3 }]
+      },
+      options: { responsive: true, scales: { y: { beginAtZero: true } } }
+    });
+  </script>
+</div>
 {% endblock %}

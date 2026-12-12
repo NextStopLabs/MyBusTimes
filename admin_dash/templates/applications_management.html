@@ -1,46 +1,43 @@
 {% extends "adminbase.html" %}
-{% block title %}Applications Management{% endblock %}
+{% block title %}Applications{% endblock %}
 
-{% block content %}
-<h1>Applications Management</h1>
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="/">Home</a> › Staff</p>
+    <h1 class="sp-title">Applications</h1>
+  </div>
+</div>
 
-<table border="1" cellpadding="8" cellspacing="0" width="100%">
+<div class="sp-table-wrap">
+  <table class="sp-table">
     <thead>
-        <tr>
-            <th>Applicant</th>
-            <th>Position</th>
-            <th>Status</th>
-            <th>Details</th>
-            <th>Submitted</th>
-        </tr>
+      <tr><th>Applicant</th><th>Position</th><th>Status</th><th>Details</th><th>Submitted</th><th></th></tr>
     </thead>
     <tbody>
-        {% for application in applications %}
-        <tr>
-            <td>{{ application.applicant }}</td>
-            <td>{{ application.position.name }}</td>
-            <td>{{ application.get_status_display }}</td>
-            <td>{{ application.details|default:"-" }}</td>
-            <td>{{ application.created_at|date:"Y-m-d H:i" }}</td>
-            <td><button class="btn btn-primary" onclick="location.href='{% url 'application_detail' application.id %}'">View</button></td>
-        </tr>
-        {% empty %}
-        <tr>
-            <td colspan="5">No applications found.</td>
-        </tr>
-        {% endfor %}
+      {% for application in applications %}
+      <tr>
+        <td><strong>{{ application.applicant }}</strong></td>
+        <td>{{ application.position.name }}</td>
+        <td><span class="sp-badge">{{ application.get_status_display }}</span></td>
+        <td>{{ application.details|default:"-"|truncatechars:80 }}</td>
+        <td>{{ application.created_at|date:"Y-m-d H:i" }}</td>
+        <td><a href="{% url 'application_detail' application.id %}" class="sp-btn sp-btn-sm">View</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6"><span class="sp-dim">No applications.</span></td></tr>
+      {% endfor %}
     </tbody>
-</table>
+  </table>
+</div>
 
-<div style="margin-top: 1em;">
-    {% if applications.has_previous %}
-        <a href="?page={{ applications.previous_page_number }}">Previous</a>
-    {% endif %}
-
-    Page {{ applications.number }} of {{ applications.paginator.num_pages }}
-
-    {% if applications.has_next %}
-        <a href="?page={{ applications.next_page_number }}">Next</a>
-    {% endif %}
+<div class="sp-pagination">
+  {% if applications.has_previous %}
+  <a class="sp-btn sp-btn-sm" href="?page={{ applications.previous_page_number }}">Previous</a>
+  {% endif %}
+  <span class="sp-dim">Page {{ applications.number }} of {{ applications.paginator.num_pages }}</span>
+  {% if applications.has_next %}
+  <a class="sp-btn sp-btn-sm" href="?page={{ applications.next_page_number }}">Next</a>
+  {% endif %}
 </div>
 {% endblock %}

@@ -1,72 +1,92 @@
 {% extends 'adminbase.html' %}
 
-{% block title %}Users Management{% endblock %}
+{% block title %}Users{% endblock %}
 
-{% block content %}
-
-<!-- Search Form -->
-<form method="get" class="mb-3">
-    <div class="input-group">
-        <input type="text" name="search" value="{{ search_query }}" placeholder="Search by username or email" class="form-control">
-        <button type="submit" class="btn btn-primary">Search</button>
-    </div>
-</form>
-
-<table class="table">
-    <thead>
-        <tr>
-            {% for field in sortable_fields %}
-                <th>
-                    {% with field_name=field %}
-                        {% if current_sort == field_name and current_order == 'asc' %}
-                            <a href="?{% if search_query %}search={{ search_query }}&{% endif %}sort={{ field_name }}&order=desc">▲ {{ field_name|title }}</a>
-                        {% elif current_sort == field_name and current_order == 'desc' %}
-                            <a href="?{% if search_query %}search={{ search_query }}&{% endif %}sort={{ field_name }}&order=asc">▼ {{ field_name|title }}</a>
-                        {% else %}
-                            <a href="?{% if search_query %}search={{ search_query }}&{% endif %}sort={{ field_name }}&order=asc">{{ field_name|title }}</a>
-                        {% endif %}
-                    {% endwith %}
-                </th>
-            {% endfor %}
-            <th>Badges</th>
-            <th colspan="2">Actions</th>
-        </tr>
-    </thead>
-    <tbody>
-        {% for user in users %}
-        <tr {% if user.banned %}style="background-color: #822525;"{% endif %}>
-            <td>{{ user.username }}</td>
-            <td>{{ user.email }}</td>
-            <td>{{ user.join_date }}</td>
-            <td>{{ user.badges.count }}</td>
-            <td><a href="{% url 'ban-user' user.id %}" class="btn btn-danger">{% if user.banned %}Unban{% else %}Ban{% endif %}</a></td>
-            <td>
-                <a href="/u/id/{{ user.id }}/" class="btn btn-primary">View</a>
-                <a href="{% url 'edit-user' user.id %}" class="btn btn-primary">Edit</a>
-                <a href="{% url 'delete-user' user.id %}" class="btn btn-danger">Delete</a>
-            </td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="6">No users found.</td></tr>
-        {% endfor %}
-    </tbody>
-</table>
-
-<!-- Pagination Controls -->
-<div class="pagination mt-3">
-    <ul class="pagination">
-        {% if users.has_previous %}
-            <li class="page-item"><a class="page-link" href="?{% if search_query %}search={{ search_query }}&{% endif %}{% if current_sort %}sort={{ current_sort }}&order={{ current_order }}&{% endif %}page=1">First</a></li>
-            <li class="page-item"><a class="page-link" href="?{% if search_query %}search={{ search_query }}&{% endif %}{% if current_sort %}sort={{ current_sort }}&order={{ current_order }}&{% endif %}page={{ users.previous_page_number }}">Previous</a></li>
-        {% endif %}
-
-        <li class="page-item active"><span class="page-link">{{ users.number }}</span></li>
-
-        {% if users.has_next %}
-            <li class="page-item"><a class="page-link" href="?{% if search_query %}search={{ search_query }}&{% endif %}{% if current_sort %}sort={{ current_sort }}&order={{ current_order }}&{% endif %}page={{ users.next_page_number }}">Next</a></li>
-            <li class="page-item"><a class="page-link" href="?{% if search_query %}search={{ search_query }}&{% endif %}{% if current_sort %}sort={{ current_sort }}&order={{ current_order }}&{% endif %}page={{ users.paginator.num_pages }}">Last</a></li>
-        {% endif %}
-    </ul>
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="/">Home</a> › Staff</p>
+    <h1 class="sp-title">Users</h1>
+  </div>
 </div>
 
+<form method="get" class="sp-toolbar">
+  <input type="text" name="search" class="sp-input" value="{{ search_query }}" placeholder="Search username, email or IP" />
+  <input type="hidden" name="standing" value="{{ standing }}" />
+  <input type="hidden" name="sort" value="{{ current_sort }}" />
+  <input type="hidden" name="order" value="{{ current_order }}" />
+  <button type="submit" class="sp-btn sp-btn-primary">Search</button>
+</form>
+
+<div class="sp-tabs">
+  {% if standing == 'all' %}<a aria-current="page">All</a>{% else %}<a href="?search={{ search_query }}&sort={{ current_sort }}&order={{ current_order }}&standing=all">All</a>{% endif %}
+  {% if standing == 'banned' %}<a aria-current="page">Banned</a>{% else %}<a href="?search={{ search_query }}&sort={{ current_sort }}&order={{ current_order }}&standing=banned">Banned</a>{% endif %}
+  {% if standing == 'flagged' %}<a aria-current="page">Flagged</a>{% else %}<a href="?search={{ search_query }}&sort={{ current_sort }}&order={{ current_order }}&standing=flagged">Flagged</a>{% endif %}
+  {% if standing == 'inactive' %}<a aria-current="page">Inactive</a>{% else %}<a href="?search={{ search_query }}&sort={{ current_sort }}&order={{ current_order }}&standing=inactive">Inactive</a>{% endif %}
+  {% if standing == 'staff' %}<a aria-current="page">Staff</a>{% else %}<a href="?search={{ search_query }}&sort={{ current_sort }}&order={{ current_order }}&standing=staff">Staff</a>{% endif %}
+</div>
+
+<div class="sp-table-wrap">
+  <table class="sp-table">
+    <thead>
+      <tr>
+        {% for field in sortable_fields %}
+        <th>
+          {% if current_sort == field and current_order == 'asc' %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort={{ field }}&order=desc">▲ {{ field|title }}</a>
+          {% elif current_sort == field and current_order == 'desc' %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort={{ field }}&order=asc">▼ {{ field|title }}</a>
+          {% else %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort={{ field }}&order=asc">{{ field|title }}</a>
+          {% endif %}
+        </th>
+        {% endfor %}
+        <th>Standing</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for user in users %}
+      <tr data-user-id="{{ user.id }}" {% if user.banned %}class="sp-row-danger"{% endif %}>
+        <td><strong>{{ user.username }}</strong><span class="sp-sub">{{ user.email }} · #{{ user.id }}</span></td>
+        <td>
+          {% if user.banned %}<span class="sp-badge sp-badge-danger">Banned</span>{% endif %}
+          {% if user.warning_points %}<span class="sp-badge sp-badge-warn">{{ user.warning_points }} warnings</span>{% endif %}
+          {% if not user.is_active %}<span class="sp-badge">Inactive</span>{% endif %}
+          {% if user.is_staff %}<span class="sp-badge">Staff</span>{% endif %}
+          {% if not user.banned and not user.warning_points and user.is_active and not user.is_staff %}<span class="sp-dim">-</span>{% endif %}
+        </td>
+        <td>{{ user.join_date|date:"Y-m-d" }}</td>
+        <td>{% if user.last_active %}{{ user.last_active|timesince }} ago{% else %}-{% endif %}</td>
+        <td><a href="{% url 'user_actions' user.id %}">Manage →</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="6"><span class="sp-dim">No users found.</span></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="sp-pagination">
+  {% if users.has_previous %}
+  <a class="sp-btn sp-btn-sm" href="?search={{ search_query }}&standing={{ standing }}&sort={{ current_sort }}&order={{ current_order }}&page=1">First</a>
+  <a class="sp-btn sp-btn-sm" href="?search={{ search_query }}&standing={{ standing }}&sort={{ current_sort }}&order={{ current_order }}&page={{ users.previous_page_number }}">Previous</a>
+  {% endif %}
+  <span class="sp-dim">Page {{ users.number }} of {{ users.paginator.num_pages }}</span>
+  {% if users.has_next %}
+  <a class="sp-btn sp-btn-sm" href="?search={{ search_query }}&standing={{ standing }}&sort={{ current_sort }}&order={{ current_order }}&page={{ users.next_page_number }}">Next</a>
+  <a class="sp-btn sp-btn-sm" href="?search={{ search_query }}&standing={{ standing }}&sort={{ current_sort }}&order={{ current_order }}&page={{ users.paginator.num_pages }}">Last</a>
+  {% endif %}
+</div>
+
+<script>
+(function(){
+  for (const row of document.querySelectorAll('tr[data-user-id]')) {
+    row.addEventListener('click', function(e){
+      if (e.target.closest('a')) return;
+      window.location.href = '/admin/user/' + row.getAttribute('data-user-id') + '/actions/';
+    });
+  }
+})();
+</script>
 {% endblock %}

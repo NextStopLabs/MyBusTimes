@@ -1,116 +1,64 @@
 {% extends 'adminbase.html' %}
 
-{% block content %}
-<style>
-    .livery-cell-zoom {
-        zoom: 500%;
-    }
+{% block title %}Edit livery{% endblock %}
 
-    .vehicle-marker {
-        text-align: center;
-        color: #000;
-        fill: currentColor;
-        text-anchor: middle;
-        paint-order: stroke;
-        stroke-width: 2px;
-        line-height: 16px;
-        z-index: 20;
-    }
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="{% url 'livery-management' %}">Liveries</a> › Edit</p>
+    <h1 class="sp-title">Edit livery</h1>
+  </div>
+</div>
 
-    p {
-        display: inline-grid;
-        width: calc(100% - 15px);
-        text-align: left;
-    }
-
-    .round-livery-cell {
-        border-radius: 50%;
-        width: 2.25em;
-        height: 2.25em;
-        border: 3px solid black;
-    }
-
-    input[type="checkbox"] {
-        width: 20px;
-    }
-</style>
-
-<form method="post">
-    {% csrf_token %}
-    {{ form.as_p }}
-
-    <div style="margin-top: 10px;">
-        <label for="id_left_css">Left Color Preview:</label><br>
-        <div id="simple-preview" class="round-livery-cell" style="background: {{ form.instance.colour }}"></div><br>
-        <div class="livery-cell-zoom">
-            <svg id="left-preview" width="48" height="32" class="vehicle-marker" style="stroke: {{ form.instance.stroke_colour }}; text-align: center; background: {{ form.instance.left_css }}; border: 1px solid rgba(0,0,0); color: {{ form.instance.text_colour }}; fill: {{ form.instance.text_colour }}; stroke-width: 2px; ">
-                <text x="22" y="22">888</text>
-            </svg>
-        </div>
-        <br>
-        <div class="livery-cell-zoom">
-            <svg id="right-preview" width="48" height="32" class="vehicle-marker" style="stroke: {{ form.instance.stroke_colour }}; text-align: center; background: {{ form.instance.right_css }}; border: 1px solid rgba(0,0,0); color: {{ form.instance.text_colour }}; fill: {{ form.instance.text_colour }}; stroke-width: 2px; ">
-                <text x="22" y="22">888</text>
-            </svg>
-        </div>
-    </div>
-
-    <br>
-
-    <button type="submit" class="btn btn-primary">Save</button>
-</form>
-
+<div class="sp-grid" style="grid-template-columns:minmax(0,1fr) minmax(16rem,24rem);">
+  <div class="sp-card">
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button type="submit" class="sp-btn sp-btn-primary">Save</button>
+    </form>
+  </div>
+  <div class="sp-card">
+    <h2>Preview</h2>
+    <p><span class="sp-livery-dot" id="simple-preview" style="background: {{ form.instance.colour }};"></span></p>
+    <p>
+      <svg id="left-preview" width="96" height="64" class="sp-livery-svg" style="stroke: {{ form.instance.stroke_colour }}; background: {{ form.instance.left_css }}; border: 1px solid #000; color: {{ form.instance.text_colour }}; fill: {{ form.instance.text_colour }}; stroke-width: 2px;">
+        <text x="44" y="44">888</text>
+      </svg>
+    </p>
+    <p>
+      <svg id="right-preview" width="96" height="64" class="sp-livery-svg" style="stroke: {{ form.instance.stroke_colour }}; background: {{ form.instance.right_css }}; border: 1px solid #000; color: {{ form.instance.text_colour }}; fill: {{ form.instance.text_colour }}; stroke-width: 2px;">
+        <text x="44" y="44">888</text>
+      </svg>
+    </p>
+  </div>
+</div>
 
 <script>
-    function updatePreviewFromElement(el) {
-        if (!el) return;
-        const id = el.id;
-        const val = el.value || '';
-
-        const left = document.getElementById('left-preview');
-        const right = document.getElementById('right-preview');
-
-        if (id === 'id_left_css' && left) {
-            left.style.background = val;
-        } else if (id === 'id_right_css' && right) {
-            right.style.background = val;
-        } else if (id === 'id_text_colour') {
-            [left, right].forEach(svg => {
-                if (!svg) return;
-                svg.setAttribute('fill', val);
-                svg.style.color = val;
-                const t = svg.querySelector('text');
-                if (t) t.setAttribute('fill', val);
-            });
-        } else if (id === 'id_stroke_colour') {
-            [left, right].forEach(svg => {
-                if (!svg) return;
-                svg.setAttribute('stroke', val || 'none');
-                svg.setAttribute('stroke-width', val ? '2' : '0');
-                const t = svg.querySelector('text');
-                if (t) {
-                    t.setAttribute('stroke', val || 'none');
-                    t.setAttribute('stroke-width', val ? '2' : '0');
-                }
-            });
-        } else if (id === 'id_colour') {
-            const simple = document.getElementById('simple-preview');
-            if (simple) simple.style.background = val;
-        }
-    }
-
-    // Attach listeners to inputs so preview updates live
-    document.addEventListener('DOMContentLoaded', function() {
-        const ids = ['id_left_css', 'id_right_css', 'id_text_colour', 'id_stroke_colour', 'id_colour'];
-        ids.forEach(i => {
-            const el = document.getElementById(i);
-            if (el) {
-                el.addEventListener('input', function() { updatePreviewFromElement(el); });
-                // initialize from current DOM value
-                updatePreviewFromElement(el);
-            }
-        });
+  function updatePreviewFromElement(el) {
+    if (!el) return;
+    const val = el.value || '';
+    const left = document.getElementById('left-preview');
+    const right = document.getElementById('right-preview');
+    if (el.id === 'id_left_css' && left) left.style.background = val;
+    else if (el.id === 'id_right_css' && right) right.style.background = val;
+    else if (el.id === 'id_text_colour') [left, right].forEach(svg => {
+      if (!svg) return;
+      svg.setAttribute('fill', val); svg.style.color = val;
+      const t = svg.querySelector('text'); if (t) t.setAttribute('fill', val);
     });
+    else if (el.id === 'id_stroke_colour') [left, right].forEach(svg => {
+      if (!svg) return;
+      svg.setAttribute('stroke', val || 'none'); svg.setAttribute('stroke-width', val ? '2' : '0');
+      const t = svg.querySelector('text'); if (t) { t.setAttribute('stroke', val || 'none'); t.setAttribute('stroke-width', val ? '2' : '0'); }
+    });
+    else if (el.id === 'id_colour') { const s = document.getElementById('simple-preview'); if (s) s.style.background = val; }
+  }
+  document.addEventListener('DOMContentLoaded', function() {
+    ['id_left_css','id_right_css','id_text_colour','id_stroke_colour','id_colour'].forEach(i => {
+      const el = document.getElementById(i);
+      if (el) { el.addEventListener('input', function(){ updatePreviewFromElement(el); }); updatePreviewFromElement(el); }
+    });
+  });
 </script>
-
 {% endblock %}

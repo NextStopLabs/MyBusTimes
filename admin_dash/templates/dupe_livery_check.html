@@ -1,20 +1,27 @@
 {% extends 'adminbase.html' %}
 
-{% block content %}
-<p>A livery with the same name already exists:</p>
+{% block sp_content %}
+<p>A livery with the same name already exists.</p>
 
-<p>New Livery:</p>
-<div class="livery-cell" style="background: {{ livery.left_css }};"></div> 
-{{ livery.name }}
-<a href="{% url 'publish-livery' livery.id %}?force=true" class="btn btn-primary">Add</a> 
-<a href="{% url 'delete-livery' livery.id %}" class="btn btn-danger">Remove</a>
-<br><br>
-<p>Existing Liveries:</p>
-{% if other_liveries %}
+<div class="sp-card">
+  <h2>New livery</h2>
+  <p><span class="sp-livery-dot" style="background: {{ livery.left_css }};"></span> {{ livery.name }}</p>
+  <div class="sp-form-row">
+    <a href="{% url 'publish-livery' livery.id %}?force=true" class="sp-btn sp-btn-sm sp-btn-ok">Add</a>
+    <a href="{% url 'delete-livery' livery.id %}" class="sp-btn sp-btn-sm sp-btn-danger">Remove</a>
+  </div>
+</div>
+
+<div class="sp-card" style="margin-top:1rem;">
+  <h2>Existing liveries</h2>
+  {% if other_liveries %}
+  <ul class="sp-list">
     {% for other_livery in other_liveries %}
-        <div class="livery-cell" style="background: {{ other_livery.left_css }};"></div> {{ other_livery.name }}
+    <li class="sp-list-row"><span class="sp-grow"><span class="sp-livery-dot" style="background: {{ other_livery.left_css }};"></span> {{ other_livery.name }}</span></li>
     {% endfor %}
-{% else %}
-    <p class="alert alert-danger">This livery can be deleted</p>
-{% endif %}
+  </ul>
+  {% else %}
+  <div class="sp-empty">This livery can be deleted.</div>
+  {% endif %}
+</div>
 {% endblock %}

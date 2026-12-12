@@ -1,64 +1,54 @@
 {% extends 'adminbase.html' %}
 
-{% block title %}Vehicles - MyBusTimes Admin{% endblock %}
-{% block content %}
-<input type="text" id="search-box" placeholder="Search vehicles..." class="form-control mb-3">
+{% block title %}{% if approver %}Pending vehicles{% else %}Vehicles{% endif %}{% endblock %}
 
-{% if not approver %}
-  <a href="{% url 'vehicle-approver' %}" class="btn btn-primary mb-3">Pending Approvals</a>
-{% else %}
-  <a href="{% url 'vehicle-management' %}" class="btn btn-primary mb-3">Vehicle Manager</a>
-{% endif %}
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="/">Home</a> › Staff</p>
+    <h1 class="sp-title">{% if approver %}Pending vehicles{% else %}Vehicles{% endif %}</h1>
+  </div>
+  <div class="sp-topbar-actions">
+    {% if not approver %}
+    <a href="{% url 'vehicle-approver' %}" class="sp-btn">Pending approvals</a>
+    {% else %}
+    <a href="{% url 'vehicle-management' %}" class="sp-btn">Vehicle manager</a>
+    {% endif %}
+  </div>
+</div>
 
-<table>
+<div class="sp-toolbar">
+  <input type="text" id="search-box" class="sp-input" placeholder="Search vehicles..." style="min-width:16rem;" />
+</div>
+
+<div class="sp-table-wrap">
+  <table class="sp-table">
     <thead>
-        <tr>
-            <th>Name</th>
-            <th>Decker?</th>
-            <th colspan="2">Actions</th>
-        </tr>
+      <tr><th>Name</th><th>Decker?</th><th colspan="2"></th></tr>
     </thead>
     <tbody id="livery-table-body">
-        {% include 'partials/vehicle_table.html' %}
+      {% include 'partials/vehicle_table.html' %}
     </tbody>
-</table>
+  </table>
+</div>
 
-<!-- Pagination stays the same -->
+<div class="sp-pagination">
+  {% if page_obj.has_previous %}
+  <a class="sp-btn sp-btn-sm" href="?page=1">&laquo; First</a>
+  <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.previous_page_number }}">Previous</a>
+  {% endif %}
+  <span class="sp-dim">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+  {% if page_obj.has_next %}
+  <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.next_page_number }}">Next</a>
+  <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.paginator.num_pages }}">Last &raquo;</a>
+  {% endif %}
+</div>
 
 <script>
 document.getElementById('search-box').addEventListener('input', function () {
-    const query = this.value;
-    fetch(`?q=${query}`, {
-        headers: {
-            'X-Requested-With': 'XMLHttpRequest'
-        }
-    })
-    .then(response => response.json())
-    .then(data => {
-        document.getElementById('livery-table-body').innerHTML = data.html;
-    });
+  fetch(`?q=${encodeURIComponent(this.value)}`, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    .then(r => r.json())
+    .then(data => { document.getElementById('livery-table-body').innerHTML = data.html; });
 });
 </script>
-
-
-<div class="pagination">
-  <span class="step-links">
-    {% if page_obj.has_previous %}
-      <a href="?page=1">&laquo; first</a> | 
-      <a href="?page={{ page_obj.previous_page_number }}">previous</a>
-    {% endif %}
-
-    <span class="current">
-      Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}.
-    </span>
-
-    {% if page_obj.has_next %}
-      <a href="?page={{ page_obj.next_page_number }}">next</a> | 
-      <a href="?page={{ page_obj.paginator.num_pages }}">last &raquo;</a>
-    {% endif %}
-  </span>
-</div>
-
-
-
 {% endblock %}

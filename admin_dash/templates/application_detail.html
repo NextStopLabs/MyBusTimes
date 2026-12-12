@@ -1,43 +1,46 @@
 {% extends "adminbase.html" %}
-{% block title %}Application Detail{% endblock %}
+{% block title %}Application{% endblock %}
 
-{% block content %}
-<h1>Application Detail</h1>
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="{% url 'applications-management' %}">Applications</a> › #{{ application.id }}</p>
+    <h1 class="sp-title">Application — {{ application.applicant.username }}</h1>
+  </div>
+  <div class="sp-topbar-actions">
+    <span class="sp-badge">{{ application.get_status_display }}</span>
+  </div>
+</div>
 
-<h2>Applicant Details</h2>
-<ul>
-    <li><strong>Username:</strong> {{ application.applicant.username }}</li>
-    <li><strong>Discord Username:</strong> {{ application.applicant.discord_username|default:"N/A" }}</li>
-    <li><strong>Email:</strong> {{ application.applicant.email }}</li>
-    <li><strong>Status:</strong> {{ application.get_status_display }}</li>
-    <li><strong>Applied for:</strong> {{ application.position.name }}</li>
-    <li><strong>Submitted:</strong> {{ application.created_at|date:"Y-m-d H:i" }}</li>
-</ul>
-
-<h2>Answered Questions</h2>
-{% if answers %}
-    <ul>
-        {% for question, answer in answers.items %}
-            <li>
-                <strong>{{ question }}</strong><br>
-                {{ answer|linebreaks|default:"No answer provided." }}
-            </li>
-        {% endfor %}
+<div class="sp-grid">
+  <div class="sp-card">
+    <h2>Applicant</h2>
+    <ul class="sp-kv">
+      <li><span class="sp-k">Username</span><span>{{ application.applicant.username }}</span></li>
+      <li><span class="sp-k">Discord</span><span>{{ application.applicant.discord_username|default:"—" }}</span></li>
+      <li><span class="sp-k">Email</span><span>{{ application.applicant.email }}</span></li>
+      <li><span class="sp-k">Position</span><span>{{ application.position.name }}</span></li>
+      <li><span class="sp-k">Submitted</span><span>{{ application.created_at|date:"Y-m-d H:i" }}</span></li>
     </ul>
-{% else %}
-    <p><em>No questions were answered.</em></p>
-{% endif %}
-
-<hr>
-
-<form method="post">
-    {% csrf_token %}
-    <button type="submit" name="action" value="continue" class="btn btn-success">
-    Continue Application
-    </button>
-    <button type="submit" name="action" value="decline" class="btn btn-danger">
-    Decline
-    </button>
-</form>
-
+  </div>
+  <div class="sp-card">
+    <h2>Answers</h2>
+    {% if answers %}
+    <ul class="sp-list">
+      {% for question, answer in answers.items %}
+      <li class="sp-list-row"><span class="sp-grow"><strong>{{ question }}</strong><br>{{ answer|linebreaks|default:"No answer." }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="sp-empty">No questions answered.</div>
+    {% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <div class="sp-form-row">
+        <button type="submit" name="action" value="continue" class="sp-btn sp-btn-ok">Continue application</button>
+        <button type="submit" name="action" value="decline" class="sp-btn sp-btn-danger">Decline</button>
+      </div>
+    </form>
+  </div>
+</div>
 {% endblock %}

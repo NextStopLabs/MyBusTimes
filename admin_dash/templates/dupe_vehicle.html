@@ -1,13 +1,18 @@
 {% extends 'adminbase.html' %}
 
-{% block content %}
-<p class="alert alert-danger">The vehicle {{ vehicle.name }} is in use by other vehicles:</p>
+{% block sp_content %}
+<div class="sp-alert sp-alert-danger">The vehicle {{ vehicle.name }} is in use by other vehicles.</div>
 
 {% if other_vehicles %}
-    {% for other_vehicle in other_vehicles %}
-        <div class="vehicle-cell" style="background: {{ other_vehicle.left_css }};"></div> {{ other_vehicle.type_name }} <a href="{% url 'replace-vehicle' %}?old={{ vehicle.id }}&new={{ other_vehicle.id }}" class="btn btn-primary">Replace With This</a><br>
-    {% endfor %}
+<div class="sp-list">
+  {% for other_vehicle in other_vehicles %}
+  <div class="sp-list-row">
+    <span class="sp-grow">{{ other_vehicle.type_name }}</span>
+    <span class="sp-list-actions"><a href="{% url 'replace-vehicle' %}?old={{ vehicle.id }}&new={{ other_vehicle.id }}" class="sp-btn sp-btn-sm">Replace with this</a></span>
+  </div>
+  {% endfor %}
+</div>
 {% else %}
-    <p class="alert alert-danger">This vehicle can be deleted</p>
+<div class="sp-alert">This vehicle can be deleted.</div>
 {% endif %}
 {% endblock %}

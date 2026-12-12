@@ -1,147 +1,142 @@
 {% extends 'adminbase.html' %}
 
-{% block title %}Moderator: Thread {{ thread.id }}{% endblock %}
+{% block title %}Thread {{ thread.id }}{% endblock %}
 
-{% block content %}
-<h2>Thread: {{ thread.title }}</h2>
-<p>Forum: {% if thread.forum %}{{ thread.forum.name }}{% else %}-{% endif %} | Discord Channel: {{ thread.discord_channel_id }}</p>
-
-<div class="controls" style="margin:8px 0">
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="/">Home</a> › Staff › <a href="{% url 'forum-mod-threads' %}">Forum</a></p>
+    <h1 class="sp-title">{{ thread.title }}</h1>
+  </div>
+  <div class="sp-topbar-actions">
     {% if thread.discord_channel_id %}
-    <form class="resync-form" method="post" action="/admin/forum/resync-thread/{{ thread.id }}/" data-thread="{{ thread.id }}" style="display:inline">{% csrf_token %}<input type="number" name="pages" min="1" placeholder="pages" style="width:90px;margin-right:6px" /><button class="btn">Resync Channel</button></form>
-    <div id="resync-container-{{ thread.id }}" style="display:inline-block;margin-left:8px;vertical-align:middle">
-        <div class="progress" style="width:360px;background:#eef2f6;border-radius:6px;display:none">
-            <div id="resync-bar-{{ thread.id }}" style="height:16px;width:0%;background:linear-gradient(90deg,#1070ff,#0b5ed7);border-radius:6px"></div>
-        </div>
-        <span id="resync-text-{{ thread.id }}" style="margin-left:8px;font-size:13px"></span>
-        <div id="resync-controls-{{ thread.id }}" style="display:none;margin-left:8px;">
-            <button class="btn ghost" data-action="pause" data-thread="{{ thread.id }}">Pause</button>
-            <button class="btn ghost" data-action="resume" data-thread="{{ thread.id }}" style="display:none">Resume</button>
-            <button class="btn danger" data-action="stop" data-thread="{{ thread.id }}">Stop</button>
-        </div>
-    </div>
+    <form class="resync-form sp-form-row" method="post" action="/admin/forum/resync-thread/{{ thread.id }}/" data-thread="{{ thread.id }}">
+      {% csrf_token %}
+      <input type="number" name="pages" class="sp-input" min="1" placeholder="pages" style="width:5.5rem;" />
+      <button class="sp-btn sp-btn-sm">Resync channel</button>
+    </form>
     {% endif %}
-
-    <form method="post" action="{% url 'forum-mod-recreate-thread' thread.id %}" style="display:inline">{% csrf_token %}<button class="btn">Recreate on Discord</button></form>
-    <form method="post" action="{% url 'forum-mod-delete-thread' thread.id %}" style="display:inline" onsubmit="return confirm('Delete thread?')">{% csrf_token %}<button class="btn danger">Delete Thread</button></form>
-
+    <form method="post" action="{% url 'forum-mod-recreate-thread' thread.id %}" class="sp-form-inline">{% csrf_token %}<button class="sp-btn sp-btn-sm">Recreate on Discord</button></form>
+    <form method="post" action="{% url 'forum-mod-delete-thread' thread.id %}" class="sp-form-inline" onsubmit="return confirm('Delete thread?')">{% csrf_token %}<button class="sp-btn sp-btn-sm sp-btn-danger">Delete thread</button></form>
+  </div>
 </div>
 
-<form method="get" class="search-row">
-    <input name="author" placeholder="Search by author" value="{{ author_search }}">
-    <button class="btn">Search</button>
-</form>
+<p class="sp-dim">Forum: {% if thread.forum %}{{ thread.forum.name }}{% else %}—{% endif %} · Discord: <code class="sp-code">{{ thread.discord_channel_id }}</code></p>
 
-<div class="table-wrap">
-<table class="table">
+{% if thread.discord_channel_id %}
+<p>
+  <span class="sp-progress" id="resync-progress-{{ thread.id }}" style="display:none;width:20rem;vertical-align:middle;"><div id="resync-bar-{{ thread.id }}"></div></span>
+  <span id="resync-text-{{ thread.id }}" class="sp-dim"></span>
+  <span id="resync-controls-{{ thread.id }}" style="display:none;">
+    <button class="sp-btn sp-btn-sm" data-action="pause" data-thread="{{ thread.id }}">Pause</button>
+    <button class="sp-btn sp-btn-sm" data-action="resume" data-thread="{{ thread.id }}" style="display:none">Resume</button>
+    <button class="sp-btn sp-btn-sm sp-btn-danger" data-action="stop" data-thread="{{ thread.id }}">Stop</button>
+  </span>
+</p>
+{% endif %}
+
+<div class="sp-toolbar">
+  <form method="get" class="sp-form-row">
+    <input name="author" class="sp-input" placeholder="Search by author" value="{{ author_search }}" />
+    <button class="sp-btn sp-btn-sm">Search</button>
+  </form>
+</div>
+
+<div class="sp-table-wrap">
+  <table class="sp-table">
     <thead>
-        <tr>
-            <th>ID</th>
-            <th>Author</th>
-            <th>Content</th>
-            <th>Image</th>
-            <th>Created</th>
-            <th>Actions</th>
-        </tr>
+      <tr><th>ID</th><th>Author</th><th>Content</th><th>Image</th><th>Created</th><th></th></tr>
     </thead>
     <tbody>
-        {% for post in posts %}
-        <tr>
-            <td>{{ post.id }}</td>
-            <td>{{ post.author }}</td>
-            <td style="max-width:600px;white-space:normal">{{ post.content|linebreaksbr }}</td>
-            <td>{% if post.image %}<a href="{{ post.image.url }}" target="_blank">Image</a>{% else %}-{% endif %}</td>
-            <td>{{ post.created_at }}</td>
-            <td>
-                <form method="post" action="{% url 'forum-mod-delete-post' post.id %}" style="display:inline" onsubmit="return confirm('Delete post?')">{% csrf_token %}<button class="btn danger">Delete</button></form>
-            </td>
-        </tr>
-        {% endfor %}
+      {% for post in posts %}
+      <tr>
+        <td>{{ post.id }}</td>
+        <td>{{ post.author }}</td>
+        <td style="max-width:36rem;">{{ post.content|linebreaksbr }}</td>
+        <td>{% if post.image %}<a href="{{ post.image.url }}" target="_blank">Image</a>{% else %}-{% endif %}</td>
+        <td>{{ post.created_at }}</td>
+        <td>
+          <form method="post" action="{% url 'forum-mod-delete-post' post.id %}" class="sp-form-inline" onsubmit="return confirm('Delete post?')">{% csrf_token %}<button class="sp-btn sp-btn-sm sp-btn-danger">Delete</button></form>
+        </td>
+      </tr>
+      {% endfor %}
     </tbody>
-</table>
+  </table>
 </div>
 
-<div class="controls">
-    {% if posts.has_previous %}
-    <a href="?page={{ posts.previous_page_number }}&author={{ author_search }}" class="btn ghost">Previous</a>
-    {% endif %}
-    <span class="muted">Page {{ posts.number }} / {{ posts.paginator.num_pages }}</span>
-    {% if posts.has_next %}
-    <a href="?page={{ posts.next_page_number }}&author={{ author_search }}" class="btn ghost">Next</a>
-    {% endif %}
+<div class="sp-pagination">
+  {% if posts.has_previous %}
+  <a class="sp-btn sp-btn-sm" href="?page={{ posts.previous_page_number }}&author={{ author_search }}">Previous</a>
+  {% endif %}
+  <span class="sp-dim">Page {{ posts.number }} / {{ posts.paginator.num_pages }}</span>
+  {% if posts.has_next %}
+  <a class="sp-btn sp-btn-sm" href="?page={{ posts.next_page_number }}&author={{ author_search }}">Next</a>
+  {% endif %}
 </div>
-
 {% endblock %}
 
 {% block extra_js %}
 <script>
-// Reuse resync controls for moderator thread page
 function getCookie(name) {
-    let cookieValue = null;
-    if (document.cookie && document.cookie !== '') {
-        const cookies = document.cookie.split(';');
-        for (let i = 0; i < cookies.length; i++) {
-            const cookie = cookies[i].trim();
-            if (cookie.substring(0, name.length + 1) === (name + '=')) {
-                cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
-                break;
-            }
-        }
+  let value = null;
+  if (document.cookie && document.cookie !== '') {
+    for (const cookie of document.cookie.split(';')) {
+      const c = cookie.trim();
+      if (c.substring(0, name.length + 1) === (name + '=')) { value = decodeURIComponent(c.substring(name.length + 1)); break; }
     }
-    return cookieValue;
+  }
+  return value;
 }
-
 document.addEventListener('DOMContentLoaded', function(){
-    const threadId = '{{ thread.id }}';
-    const resyncForm = document.querySelector('form.resync-form[data-thread="'+threadId+'"]');
-    if(resyncForm){
-        resyncForm.addEventListener('submit', function(e){
-            e.preventDefault();
-            const url = resyncForm.getAttribute('action');
-            const csrftoken = getCookie('csrftoken');
-            const pagesVal = (resyncForm.querySelector('input[name="pages"]')||{}).value || '';
-            const body = new URLSearchParams();
-            if(pagesVal) body.append('pages', pagesVal);
-            fetch(url, {method: 'POST', headers: {'X-CSRFToken': csrftoken, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded'}, body: body.toString(), credentials: 'same-origin'})
-            .then(r => r.json()).then(data => { if(data.status === 'started'){ startPolling(threadId); } }).catch(console.error);
-    
-        });
-    }
-
-    function startPolling(threadId){
-        const container = document.getElementById('resync-container-'+threadId);
-        const bar = document.getElementById('resync-bar-'+threadId);
-        const text = document.getElementById('resync-text-'+threadId);
-        const controls = document.getElementById('resync-controls-'+threadId);
-        if(!container) return;
-        container.querySelector('.progress').style.display = 'inline-block';
-        controls.style.display = 'inline-block';
-
-        function update(){
-            fetch(`/admin/forum/resync-status/${threadId}/`, {credentials: 'same-origin'})
-            .then(r => r.json()).then(d => {
-                if(d.status !== 'ok'){ text.textContent = 'No active task'; bar.style.width='0%'; controls.style.display='none'; return; }
-                const t = d.task; const total = t.total||0; const processed = t.processed||0; const pct = total?Math.round(processed/total*100):(processed?100:0);
-                bar.style.width = pct+'%'; text.textContent = `${processed} / ${total} (${t.status})`;
-                const pauseBtn = controls.querySelector('button[data-action="pause"]');
-                const resumeBtn = controls.querySelector('button[data-action="resume"]');
-                if(t.status === 'running'){ pauseBtn.style.display=''; resumeBtn.style.display='none'; } else if(t.status === 'paused'){ pauseBtn.style.display='none'; resumeBtn.style.display=''; }
-                if(t.processed >= t.total){ text.textContent = `Done: ${t.processed} / ${t.total}`; controls.style.display='none'; return; }
-                setTimeout(update, 1000);
-            }).catch(err=>{console.error(err); setTimeout(update,2000);});
-        }
-        update();
-    }
-
-    // controls delegate
-    document.body.addEventListener('click', function(e){ const btn = e.target.closest('button[data-action]'); if(!btn) return; const action = btn.getAttribute('data-action'); const tid = btn.getAttribute('data-thread'); const csrftoken = getCookie('csrftoken'); fetch(`/admin/forum/resync-${action}/${tid}/`, {method:'POST', headers:{'X-CSRFToken':csrftoken,'X-Requested-With':'XMLHttpRequest'}}).then(r=>r.json()).catch(console.error); });
-    
-    // on load, check if a task is already running and show progress
-    fetch(`/admin/forum/resync-status/${threadId}/`, {credentials: 'same-origin'})
-    .then(r => r.json()).then(d => {
-        if(d.status === 'ok' && d.task && (d.task.status === 'running' || d.task.status === 'paused')){
-            startPolling(threadId);
-        }
-    }).catch(()=>{});
-    {% endblock %}
+  const threadId = '{{ thread.id }}';
+  const resyncForm = document.querySelector('form.resync-form[data-thread="'+threadId+'"]');
+  if(resyncForm){
+    resyncForm.addEventListener('submit', function(e){
+      e.preventDefault();
+      const csrftoken = getCookie('csrftoken');
+      const pagesVal = (resyncForm.querySelector('input[name="pages"]')||{}).value || '';
+      const body = new URLSearchParams();
+      if(pagesVal) body.append('pages', pagesVal);
+      fetch(resyncForm.getAttribute('action'), {method: 'POST', headers: {'X-CSRFToken': csrftoken, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded'}, body: body.toString(), credentials: 'same-origin'})
+        .then(r => r.json())
+        .then(data => { if(data.status === 'started') startPolling(threadId); })
+        .catch(console.error);
+    });
+  }
+  function startPolling(tid){
+    const bar = document.getElementById('resync-bar-'+tid);
+    const text = document.getElementById('resync-text-'+tid);
+    const controls = document.getElementById('resync-controls-'+tid);
+    if(!bar) return;
+    bar.parentElement.style.display = 'inline-block';
+    controls.style.display = 'inline';
+    (function update(){
+      fetch(`/admin/forum/resync-status/${tid}/`, {credentials: 'same-origin'})
+        .then(r => r.json())
+        .then(d => {
+          if(d.status !== 'ok'){ text.textContent = 'No active task'; bar.style.width = '0%'; controls.style.display = 'none'; return; }
+          const t = d.task, total = t.total || 0, processed = t.processed || 0;
+          const pct = total ? Math.round(processed / total * 100) : (processed ? 100 : 0);
+          bar.style.width = pct + '%';
+          text.textContent = `${processed} / ${total} (${t.status})`;
+          const pauseBtn = controls.querySelector('button[data-action="pause"]');
+          const resumeBtn = controls.querySelector('button[data-action="resume"]');
+          if(t.status === 'running'){ pauseBtn.style.display = ''; resumeBtn.style.display = 'none'; }
+          else if(t.status === 'paused'){ pauseBtn.style.display = 'none'; resumeBtn.style.display = ''; }
+          if(t.processed >= t.total){ text.textContent = `Done: ${t.processed} / ${t.total}`; controls.style.display = 'none'; return; }
+          setTimeout(update, 1000);
+        }).catch(err => { console.error(err); setTimeout(update, 2000); });
+    })();
+  }
+  document.body.addEventListener('click', function(e){
+    const btn = e.target.closest('button[data-action]');
+    if(!btn) return;
+    fetch(`/admin/forum/resync-${btn.getAttribute('data-action')}/${btn.getAttribute('data-thread')}/`, {method:'POST', headers: {'X-CSRFToken': getCookie('csrftoken'), 'X-Requested-With': 'XMLHttpRequest'}, credentials: 'same-origin'}).catch(console.error);
+  });
+  fetch(`/admin/forum/resync-status/${threadId}/`, {credentials: 'same-origin'})
+    .then(r => r.json())
+    .then(d => { if(d.status === 'ok' && d.task && (d.task.status === 'running' || d.task.status === 'paused')) startPolling(threadId); })
+    .catch(()=>{});
 });
+</script>
+{% endblock %}

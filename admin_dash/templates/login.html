@@ -1,12 +1,19 @@
 {% extends 'adminbase.html' %}
 
-{% block title %}Dashboard{% endblock %}
+{% block title %}Staff login{% endblock %}
 
-{% block content %}
-<h2 class="mt-5">Admin Login</h2>
-<form method="post">
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <h1 class="sp-title">Staff login</h1>
+  </div>
+</div>
+
+<div class="sp-card" style="max-width:28rem;">
+  <form method="post">
     {% csrf_token %}
     {{ form.as_p }}
-    <button type="submit" class="btn btn-primary">Login</button>
-</form>
+    <button type="submit" class="sp-btn sp-btn-primary">Login</button>
+  </form>
+</div>
 {% endblock %}

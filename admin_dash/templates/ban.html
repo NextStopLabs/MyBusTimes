@@ -1,20 +1,31 @@
 {% extends 'adminbase.html' %}
 
-{% block title %}Ads Manager{% endblock %}
+{% block title %}Ban user{% endblock %}
 
-{% block content %}
-<h2>Ban user: {{ user.username }}</h2>
-<form action="{% url 'submit-ban-user' user.id %}" method="post">
-    {% csrf_token %}
-    <label for="reason">Ban Reason:</label><br>
-    <textarea name="reason" id="reason"></textarea><br><br>
-    <button type="submit" class="btn btn-primary">Ban User</button>
-</form>
-<hr>
-<form action="{% url 'submit-ip-ban-user' user.id %}" method="post">
-    {% csrf_token %}
-    <label for="reason">Ban Reason:</label><br>
-    <textarea name="reason" id="reason"></textarea><br><br>
-    <button type="submit" class="btn btn-danger">IP Ban User</button>
-</form>
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="{% url 'users-management' %}">Users</a> › Ban</p>
+    <h1 class="sp-title">Ban user: {{ user.username }}</h1>
+  </div>
+</div>
+
+<div class="sp-grid">
+  <div class="sp-card">
+    <h2>Account ban</h2>
+    <form action="{% url 'submit-ban-user' user.id %}" method="post">
+      {% csrf_token %}
+      <div class="sp-field"><span>Reason</span><textarea name="reason" class="sp-textarea" rows="3"></textarea></div>
+      <button type="submit" class="sp-btn sp-btn-danger">Ban user</button>
+    </form>
+  </div>
+  <div class="sp-card">
+    <h2>IP ban</h2>
+    <form action="{% url 'submit-ip-ban-user' user.id %}" method="post">
+      {% csrf_token %}
+      <div class="sp-field"><span>Reason</span><textarea name="reason" class="sp-textarea" rows="3"></textarea></div>
+      <button type="submit" class="sp-btn sp-btn-danger">IP ban user</button>
+    </form>
+  </div>
+</div>
 {% endblock %}

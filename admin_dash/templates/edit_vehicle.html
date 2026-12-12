@@ -1,17 +1,20 @@
 {% extends 'adminbase.html' %}
 
-{% block content %}
-<style>
-    .livery-cell {
-        zoom: 500%;
-        border: .25px solid #555;
-    }
-</style>
+{% block title %}Edit vehicle{% endblock %}
 
-<form method="post">
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="{% url 'vehicle-management' %}">Vehicles</a> › Edit</p>
+    <h1 class="sp-title">Edit vehicle</h1>
+  </div>
+</div>
+
+<div class="sp-card" style="max-width:44rem;">
+  <form method="post">
     {% csrf_token %}
     {{ form.as_p }}
-    <button type="submit" class="btn btn-primary">Save</button>
-</form>
-
+    <button type="submit" class="sp-btn sp-btn-primary">Save</button>
+  </form>
+</div>
 {% endblock %}

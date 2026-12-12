@@ -1,43 +1,49 @@
 {% extends 'adminbase.html' %}
 
-{% block title %}Ads Manager{% endblock %}
+{% block title %}Ads{% endblock %}
 
-{% block content %}
-<a href="{% url 'add-ad' %}" class="btn btn-primary">Add An Ad</a>
-<br>
-<br>
-{% for feature in feature_toggles %}
-{% if feature.enabled %}
-<a href="{% url 'disable-ad-feature' feature.id %}" class="btn btn-danger">Disable {{ feature.name }}</a>
-{% else %}
-<a href="{% url 'enable-ad-feature' feature.id %}" class="btn btn-primary">Enable {{ feature.name }}</a>
-{% endif %}
-{% endfor %}
-<br>
-<br>
-<table class="table">
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="/">Home</a> › Staff</p>
+    <h1 class="sp-title">Ads</h1>
+  </div>
+  <div class="sp-topbar-actions">
+    <a href="{% url 'add-ad' %}" class="sp-btn sp-btn-primary">Add ad</a>
+  </div>
+</div>
+
+<div class="sp-toolbar">
+  {% for feature in feature_toggles %}
+  {% if feature.enabled %}
+  <a href="{% url 'disable-ad-feature' feature.id %}" class="sp-btn sp-btn-sm sp-btn-danger">Disable {{ feature.name }}</a>
+  {% else %}
+  <a href="{% url 'enable-ad-feature' feature.id %}" class="sp-btn sp-btn-sm">Enable {{ feature.name }}</a>
+  {% endif %}
+  {% endfor %}
+</div>
+
+<div class="sp-table-wrap">
+  <table class="sp-table">
     <thead>
-        <tr>
-            <th>Ad Name</th>
-            <th>Ad Link</th>
-            <th>Ad Image</th>
-            <th>Ad Live</th>
-            <th>Actions</th>
-        </tr>
+      <tr><th>Ad</th><th>Link</th><th>Image</th><th>Live</th><th></th></tr>
     </thead>
     <tbody>
-        {% for ad in ads %}
-        <tr {% if user.banned %}style="background-color: #ffe7ad;"{% endif %}>
-            <td>{{ ad.ad_name }}</td>
-            <td style="width: 200px;"><a href="{{ ad.ad_link }}" target="_blank">{{ ad.ad_link }}</a></td>
-            <td><img src="{% if ad.ad_img_overide != None %}{{ ad.ad_img_overide }}{% else %}{{ ad.ad_img.url }}{% endif %}" alt="{{ ad.ad_name }}" style="height: 75px; aspect-ratio: 3.9 / 1;"></td>
-            <td>{{ ad.ad_live }}</td>
-            <td>
-                <a href="{% url 'edit-ad' ad.id %}" class="btn btn-primary">Edit</a>
-                <a href="{% url 'delete-ad' ad.id %}" class="btn btn-danger">Delete</a>
-            </td>
-        </tr>
-        {% endfor %}
+      {% for ad in ads %}
+      <tr>
+        <td><strong>{{ ad.ad_name }}</strong></td>
+        <td><a href="{{ ad.ad_link }}" target="_blank">{{ ad.ad_link|truncatechars:40 }}</a></td>
+        <td><img src="{% if ad.ad_img_overide != None %}{{ ad.ad_img_overide }}{% else %}{{ ad.ad_img.url }}{% endif %}" alt="{{ ad.ad_name }}" style="height:2.5rem;" /></td>
+        <td>{% if ad.ad_live %}<span class="sp-badge sp-badge-ok">Live</span>{% else %}<span class="sp-badge">Off</span>{% endif %}</td>
+        <td style="white-space:nowrap;">
+          <a href="{% url 'edit-ad' ad.id %}" class="sp-btn sp-btn-sm">Edit</a>
+          <a href="{% url 'delete-ad' ad.id %}" class="sp-btn sp-btn-sm sp-btn-danger">Delete</a>
+        </td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="5"><span class="sp-dim">No ads.</span></td></tr>
+      {% endfor %}
     </tbody>
-</table>        
+  </table>
+</div>
 {% endblock %}
