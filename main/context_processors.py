@@ -219,16 +219,25 @@ def theme_settings(request):
 
     menu_logo, burger_logo = get_logo_urls(is_dark, events)
 
-    # --- bans (skip for API/static to avoid per-request DB overhead) ---
+    # --- bans (zero queries: ModerationMiddleware already computed this) ---
     if any(path.startswith(p) for p in _MODERATION_EXEMPT_PREFIXES):
         banned = ip_banned = user_banned = False
-        device_ban = moderation.DeviceBanResult()
+        device_banned = False
+        device_ban_reason = None
     else:
-        ip = moderation.get_storage_ip(request)
-        ip_banned = moderation.is_ip_banned(ip) if ip else False
-        user_banned = moderation.is_user_banned(user) if user.is_authenticated else False
-        device_ban = moderation.get_request_device_ban(request)
-        banned = ip_banned or user_banned or device_ban.banned
+        status = getattr(request, 'moderation', None)
+        if isinstance(status, dict):
+            banned = bool(status.get('banned'))
+            ip_banned = bool(status.get('ip_ban_id'))
+            user_banned = bool(status.get('user_ban_id'))
+            device_banned = bool(status.get('device_ban_id'))
+            reasons = status.get('reasons') or []
+            device_ban_reason = reasons[0] if device_banned and reasons else None
+        else:
+            # Middleware unavailable (e.g. in tests) — fail open, no queries.
+            banned = ip_banned = user_banned = False
+            device_banned = False
+            device_ban_reason = None
 
         if path.endswith('/help/'):
             banned = ip_banned = user_banned = False
@@ -252,8 +261,8 @@ def theme_settings(request):
         'mbt_ads_enabled': mbt_ads_enabled,
         'ads_enabled': ads_enabled,
         'admin': admin,
-        'device_banned': device_ban.banned,
-        'device_ban_reason': device_ban.reason,
+        'device_banned': device_banned,
+        'device_ban_reason': device_ban_reason,
         'CF_SITE_KEY': settings.CF_SITE_KEY,
         'favicon_ico': FAVICON_DEFAULT['ico'],
         'favicon_svg': FAVICON_DEFAULT['svg'],

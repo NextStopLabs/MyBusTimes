@@ -24,6 +24,8 @@ class BannedWordAdminForm(forms.ModelForm):
 
     def save(self, commit=True):
         instance = super().save(commit=False)
+        if instance.warning_points is None:
+            instance.warning_points = 1
         if self.cleaned_data.get('ban_all'):
             for field in bannedWord.SCOPE_FIELD_MAP.values():
                 setattr(instance, field, True)
@@ -37,6 +39,8 @@ class BannedWordAdmin(admin.ModelAdmin):
     form = BannedWordAdminForm
     list_display = (
         'word',
+        'warning_points',
+        'ban_duration_days',
         'insta_ban',
         'ban_search',
         'ban_operator_name',
@@ -44,7 +48,6 @@ class BannedWordAdmin(admin.ModelAdmin):
         'ban_username',
     )
     list_filter = (
-        'insta_ban',
         'ban_search',
         'ban_operator_name',
         'ban_group_name',
@@ -52,7 +55,7 @@ class BannedWordAdmin(admin.ModelAdmin):
     )
     fieldsets = (
         (None, {
-            'fields': ('word', 'insta_ban'),
+            'fields': ('word', 'warning_points', 'ban_duration_days'),
         }),
         ('Ban types', {
             'fields': (
@@ -62,6 +65,10 @@ class BannedWordAdmin(admin.ModelAdmin):
                 'ban_group_name',
                 'ban_username',
             ),
+        }),
+        ('Legacy', {
+            'classes': ('collapse',),
+            'fields': ('insta_ban',),
         }),
     )
 

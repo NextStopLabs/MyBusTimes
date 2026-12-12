@@ -34,6 +34,11 @@ def cache_delete_many(keys):
             cache.delete(key)
 
 
+def _new():
+    from moderation import services as _s
+    return _s
+
+
 def is_cloudflare_ip(ip):
     if not ip:
         return False
@@ -125,23 +130,43 @@ def invalidate_device_ban_cache(*fingerprints):
     keys = [device_ban_cache_key(fp) for fp in fingerprints if fp]
     if keys:
         cache_delete_many(keys)
+    try:
+        _new().bump_version()
+    except Exception:
+        pass
 
 
 def invalidate_ip_ban_cache(*ips):
     keys = [ip_ban_cache_key(ip) for ip in ips if ip]
     if keys:
         cache_delete_many(keys)
+    try:
+        _new().bump_version()
+    except Exception:
+        pass
 
 
 def invalidate_user_ban_cache(user):
     if user and getattr(user, "pk", None):
         cache.delete(user_ban_cache_key(user))
+    try:
+        _new().bump_version()
+    except Exception:
+        pass
 
 
 def get_device_ban_result(*fingerprints):
+    """Backwards-compatible wrapper: consults the unified status first."""
     clean_fps = [fp for fp in dict.fromkeys(fingerprints) if fp]
     if not clean_fps:
         return DeviceBanResult()
+    try:
+        status = _new().get_status(user_id=None, ip=None, fps=clean_fps)
+        if status.get('banned') and status.get('device_ban_id'):
+            reasons = status.get('reasons') or []
+            return DeviceBanResult(True, reasons[0] if reasons else None, clean_fps[0])
+    except Exception:
+        pass
 
     missed = []
     for fp in clean_fps:
@@ -176,6 +201,10 @@ def get_device_ban_result(*fingerprints):
 def is_ip_banned(ip):
     if not ip:
         return False
+    try:
+        return bool(_new().get_status(user_id=None, ip=ip).get('banned'))
+    except Exception:
+        pass
 
     cached = cache.get(ip_ban_cache_key(ip))
     if cached is not None:
@@ -190,6 +219,13 @@ def is_feature_banned(user, ban_type):
     if not user.is_authenticated or user.is_superuser:
         return False
     try:
+        status = _new().get_status(
+            user_id=getattr(user, 'pk', None))
+        if ban_type in (status.get('features') or []):
+            return True
+    except Exception:
+        pass
+    try:
         return user.banned_from.filter(name=ban_type).exists()
     except Exception:
         return False
@@ -198,6 +234,11 @@ def is_feature_banned(user, ban_type):
 def is_user_banned(user):
     if not user.is_authenticated:
         return False
+    try:
+        return bool(_new().get_status(
+            user_id=getattr(user, 'pk', None)).get('banned'))
+    except Exception:
+        pass
 
     cached = cache.get(user_ban_cache_key(user))
     if cached is not None:
@@ -247,6 +288,26 @@ def get_request_device_ban(request):
     if not should_check_moderation(request):
         return DeviceBanResult()
 
+    # Fast path: the unified middleware already computed this (zero queries).
+    precomputed = getattr(request, "moderation", None)
+    if isinstance(precomputed, dict):
+        if precomputed.get("banned") and precomputed.get("device_ban_id"):
+            reasons = precomputed.get("reasons") or []
+            return DeviceBanResult(
+                True,
+                reasons[0] if reasons else None,
+                getattr(request, "device_fingerprint", None),
+            )
+        # A site ban from another dimension still counts as banned.
+        if precomputed.get("banned"):
+            reasons = precomputed.get("reasons") or []
+            return DeviceBanResult(
+                True,
+                reasons[0] if reasons else None,
+                getattr(request, "device_fingerprint", None),
+            )
+        return DeviceBanResult()
+
     device_fp, derived_fp = get_request_device_data(request)
     if getattr(request, "_device_fp_generated", False) and not derived_fp:
         return DeviceBanResult()
@@ -254,6 +315,11 @@ def get_request_device_ban(request):
 
 
 def record_device_activity(request):
+    try:
+        _new().record_activity(request)
+        return
+    except Exception:
+        pass
     device_fp = getattr(request, "_device_fp", None)
     derived_fp = getattr(request, "_derived_fp", None)
     was_generated = getattr(request, "_device_fp_generated", False)
@@ -322,6 +388,10 @@ def record_device_activity(request):
 
 
 def create_device_bans_for_user(user, reason=None):
+    try:
+        return _new().ban_user_devices(user, reason=reason or "")
+    except Exception:
+        pass
     fingerprints = set(
         Device.objects.filter(Q(last_user=user) | Q(usages__user=user))
         .values_list("fingerprint", flat=True)

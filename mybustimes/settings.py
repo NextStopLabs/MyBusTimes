@@ -155,6 +155,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'tracking',
     'main',
+    'moderation',
     'fleet',
     'routes',
     'gameData',
@@ -229,6 +230,7 @@ MIDDLEWARE.extend([
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django_otp.middleware.OTPMiddleware',
+    'moderation.middleware.ModerationMiddleware',
     'main.middleware.FeatureBanMiddleware',
     'admin_dash.middleware.RequireOTPMiddleware',  
     'django.contrib.messages.middleware.MessageMiddleware',
@@ -585,6 +587,19 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
+
+# ---------------------------------------------------------------------------
+# Moderation (unified ban / warning / alt-link system)
+# ---------------------------------------------------------------------------
+# Warning points at which a user is automatically site-banned.
+MODERATION_WARNING_THRESHOLD = _env_int("MODERATION_WARNING_THRESHOLD", 3)
+# Default auto-ban length in days once the threshold is hit (0/empty = permanent).
+MODERATION_AUTO_BAN_DAYS = os.getenv("MODERATION_AUTO_BAN_DAYS")
+MODERATION_AUTO_BAN_DAYS = int(MODERATION_AUTO_BAN_DAYS) if MODERATION_AUTO_BAN_DAYS else None
+# Points added by a banned-word hit when the word has no explicit value.
+MODERATION_DEFAULT_WORD_POINTS = _env_int("MODERATION_DEFAULT_WORD_POINTS", 1)
+# Status cache TTL (seconds) for the single per-request moderation lookup.
+MODERATION_STATUS_CACHE_TIMEOUT = _env_int("MODERATION_STATUS_CACHE_TIMEOUT", 90)
 
 LOGGING = {
     'version': 1,

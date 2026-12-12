@@ -95,7 +95,14 @@ class FeatureBanMiddleware:
             return self.get_response(request)
 
         try:
-            if user.banned_from.filter(name=ban_name).exists():
+            # Zero-query fast path: ModerationMiddleware already cached this.
+            status = getattr(request, 'moderation', None)
+            if isinstance(status, dict):
+                banned = ban_name in (status.get('features') or [])
+            else:
+                from main import moderation as _mod
+                banned = _mod.is_feature_banned(user, ban_name)
+            if banned:
                 return render(request, 'error/403.html', status=403)
         except DatabaseError:
             pass

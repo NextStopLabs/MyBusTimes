@@ -203,13 +203,8 @@ class UpdateLastActiveMiddleware:
 
         self._log_memory_profile(request, response=response, profile=memory_profile)
         
-        # Post-processing: set device fingerprint cookie if generated
-        gen = getattr(request, '_generated_device_fp', None)
-        if gen:
-            # Set cookie for a long duration (10 years)
-            max_age = 10 * 365 * 24 * 60 * 60
-            secure_flag = getattr(settings, 'SESSION_COOKIE_SECURE', False)
-            response.set_cookie('mbt_device_fp', gen, max_age=max_age, secure=secure_flag, httponly=True, samesite='Lax')
+        # Post-processing: device cookie is set by
+        # moderation.middleware.ModerationMiddleware (single place).
 
         # Post-processing: record device usage and update user IP after response.
         # Device writes are throttled in cache so normal page views do not write on every request.
@@ -309,46 +304,33 @@ class UpdateLastActiveMiddleware:
                     )
             else:
                 pass  # Skip update to reduce DB writes
-            
-        device_fp, was_generated = get_device_fingerprint(request)
 
-        derived_fp = derive_device_fingerprint(request)
-        
-        request.device_fingerprint = device_fp
-        request.derived_device_fp = derived_fp
-        request._device_fp = device_fp
-        request._derived_fp = derived_fp
-        request._device_fp_generated = was_generated
-
-        ip_for_storage = get_real_ip(request)
-        if not ip_for_storage or is_cloudflare_ip(ip_for_storage):
-            ip_for_storage = None
-        request._ip_for_storage = ip_for_storage
-        request._user_agent = request.META.get('HTTP_USER_AGENT', '')
-
-        # Check for device bans (skip for admin pages)
-        if not request.path.startswith('/api-admin/') and not request.path.startswith('/admin/'):
-            user_agent = request.META.get('HTTP_USER_AGENT', '')
-            
-            # Use cached ban check to avoid repeated queries
-            if was_generated and not derived_fp:
-                if device_fp:
-                    cache_value = {'banned': False, 'reason': None}
-                    cache.set(moderation.device_ban_cache_key(device_fp), cache_value, moderation.DEVICE_CACHE_TIMEOUT)
-                device_ban = moderation.DeviceBanResult()
-            else:
-                device_ban = check_device_ban_cached(device_fp, derived_fp, ip_for_storage, user_agent)
-            if device_ban.banned:
-                request.device_ban_checked = True
-                request.device_banned = True
-                request.device_ban_reason = device_ban.reason
-                return HttpResponseForbidden('Device banned')
+        # Ban enforcement now lives in moderation.middleware.ModerationMiddleware
+        # (single cached lookup, runs earlier). Reuse its result here so this
+        # middleware performs ZERO extra queries.
+        status = getattr(request, 'moderation', None)
+        if isinstance(status, dict):
             request.device_ban_checked = True
-            request.device_banned = False
-            request.device_ban_reason = None
+            request.device_banned = bool(status.get('device_ban_id'))
+            request.device_ban_reason = (status.get('reasons') or [None])[0]
         else:
             request.device_ban_checked = False
             request.device_banned = False
             request.device_ban_reason = None
+        # Backfill identity attributes for the post-response recorder.
+        if not getattr(request, 'device_fingerprint', None):
+            device_fp, was_generated = get_device_fingerprint(request)
+            request.device_fingerprint = device_fp
+            request._device_fp = device_fp
+            request._device_fp_generated = was_generated
+        if not getattr(request, 'derived_device_fp', None):
+            request.derived_device_fp = derive_device_fingerprint(request)
+        if getattr(request, '_ip_for_storage', None) is None:
+            ip_for_storage = get_real_ip(request)
+            if not ip_for_storage or is_cloudflare_ip(ip_for_storage):
+                ip_for_storage = None
+            request._ip_for_storage = ip_for_storage
+        if getattr(request, '_user_agent', None) is None:
+            request._user_agent = request.META.get('HTTP_USER_AGENT', '')
         # Return None to allow normal view processing
         return None

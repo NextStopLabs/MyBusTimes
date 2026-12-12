@@ -719,6 +719,7 @@ def user_actions_view(request, user_id):
                 return redirect(f"/admin/user/{user_id}/actions/")
             reason = request.POST.get("ban_reason", "").strip() or None
             until = request.POST.get("ban_until")
+            duration_days = request.POST.get("ban_duration_days")
             try:
                 if until:
                     until_dt = timezone.make_aware(datetime.fromisoformat(until))
@@ -726,14 +727,27 @@ def user_actions_view(request, user_id):
                     until_dt = None
             except Exception:
                 until_dt = None
-            target.banned = True
-            target.banned_reason = reason
-            target.banned_date = until_dt
-            target.save()
-            moderation.invalidate_user_ban_cache(target)
+            try:
+                days = int(duration_days) if duration_days else None
+            except (TypeError, ValueError):
+                days = None
+            if until_dt is None and days:
+                from datetime import timedelta as _td
+                until_dt = timezone.now() + _td(days=days)
+            try:
+                from moderation import services as _mod
+                _mod.ban_user(target, reason=reason or "", expires_at=until_dt,
+                             actor=request.user, source="manual")
+            except Exception:
+                target.banned = True
+                target.banned_reason = reason
+                target.banned_date = until_dt
+                target.save()
+                moderation.invalidate_user_ban_cache(target)
             return redirect(f"/admin/user/{user_id}/actions/")
 
-        # IP ban: add last_ip to BannedIps and set user as banned with far future date
+        # IP ban: ban last_ip (timed if ban_until/ban_duration_days given,
+        # else permanent) and set user as banned to match.
         if action == "ip_ban":
             # Prevent admins from IP-banning their own account
             if request.user.id == target.id:
@@ -741,26 +755,53 @@ def user_actions_view(request, user_id):
                 return redirect(f"/admin/user/{user_id}/actions/")
             reason = request.POST.get("ban_reason", "").strip() or None
             last_ip = getattr(target, "last_ip", None)
+            until = request.POST.get("ban_until")
+            duration_days = request.POST.get("ban_duration_days")
+            try:
+                until_dt = timezone.make_aware(datetime.fromisoformat(until)) if until else None
+            except Exception:
+                until_dt = None
+            try:
+                days = int(duration_days) if duration_days else None
+            except (TypeError, ValueError):
+                days = None
             if last_ip:
                 try:
-                    BannedIps.objects.update_or_create(
-                        ip_address=last_ip,
-                        defaults={
-                            "reason": reason,
-                            "related_user": target,
-                        }
+                    from moderation import services as _mod
+                    _mod.ban_ip_address(
+                        last_ip, reason=reason or "", related_user=target,
+                        actor=request.user, source="manual",
+                        expires_at=until_dt, duration_days=days,
                     )
-                    moderation.invalidate_ip_ban_cache(last_ip)
                 except Exception:
-                    # ignore duplicate / validation errors
-                    pass
-            # mark user banned until 9999-12-31
+                    try:
+                        BannedIps.objects.update_or_create(
+                            ip_address=last_ip,
+                            defaults={
+                                "reason": reason,
+                                "related_user": target,
+                            }
+                        )
+                        moderation.invalidate_ip_ban_cache(last_ip)
+                    except Exception:
+                        # ignore duplicate / validation errors
+                        pass
+            # mark user banned to match (same expiry; permanent when none given)
             far_future = timezone.make_aware(datetime(9999, 12, 31, 0, 0, 0))
-            target.banned = True
-            target.banned_reason = reason
-            target.banned_date = far_future
-            target.save()
-            moderation.invalidate_user_ban_cache(target)
+            try:
+                from moderation import services as _mod
+                _mod.ban_user(
+                    target, reason=reason or "",
+                    expires_at=until_dt if (until_dt or days) else far_future,
+                    duration_days=None if until_dt else days,
+                    actor=request.user, source="manual",
+                )
+            except Exception:
+                target.banned = True
+                target.banned_reason = reason
+                target.banned_date = far_future
+                target.save()
+                moderation.invalidate_user_ban_cache(target)
             return redirect(f"/admin/user/{user_id}/actions/")
         # Device ban: create a DeviceBan record for given fingerprint
         if action == "ban_device":
@@ -770,25 +811,36 @@ def user_actions_view(request, user_id):
             reason = request.POST.get('ban_reason', '').strip() or None
             if fingerprint:
                 try:
-                    DeviceBan.objects.update_or_create(
-                        fingerprint=fingerprint,
-                        defaults={
-                            'reason': reason,
-                            'related_user': target,
-                            'active': True,
-                        }
-                    )
-                    moderation.invalidate_device_ban_cache(fingerprint)
+                    from moderation import services as _mod
+                    _mod.ban_device(fingerprint, reason=reason or "",
+                                    related_user=target, actor=request.user,
+                                    source="manual")
                 except Exception:
-                    # ignore unexpected errors
-                    pass
+                    try:
+                        DeviceBan.objects.update_or_create(
+                            fingerprint=fingerprint,
+                            defaults={
+                                'reason': reason,
+                                'related_user': target,
+                                'active': True,
+                            }
+                        )
+                        moderation.invalidate_device_ban_cache(fingerprint)
+                    except Exception:
+                        # ignore unexpected errors
+                        pass
             return redirect(f"/admin/user/{user_id}/actions/")
         # Device ban every known device linked to this user
         if action == "ban_user_devices":
             if not has_permission(request.user, 'user_ban'):
                 return redirect('/admin/permission-denied/')
             reason = request.POST.get('ban_reason', '').strip() or None
-            moderation.create_device_bans_for_user(target, reason=reason)
+            try:
+                from moderation import services as _mod
+                _mod.ban_user_devices(target, reason=reason or "",
+                                      actor=request.user, source="manual")
+            except Exception:
+                moderation.create_device_bans_for_user(target, reason=reason)
             return redirect(f"/admin/user/{user_id}/actions/")
         # Unban device: mark DeviceBan.active=False for given fingerprint
         if action == "unban_device":
@@ -797,23 +849,31 @@ def user_actions_view(request, user_id):
             fingerprint = request.POST.get('fingerprint')
             if fingerprint:
                 try:
-                    DeviceBan.objects.filter(fingerprint=fingerprint, active=True).update(active=False)
-                    moderation.invalidate_device_ban_cache(fingerprint)
+                    from moderation import services as _mod
+                    _mod.unban_device(fingerprint, actor=request.user)
                 except Exception:
-                    pass
+                    try:
+                        DeviceBan.objects.filter(fingerprint=fingerprint, active=True).update(active=False)
+                        moderation.invalidate_device_ban_cache(fingerprint)
+                    except Exception:
+                        pass
             return redirect(f"/admin/user/{user_id}/actions/")
         # Unban user: clear banned flag and ban metadata
         if action == "unban_user":
             if not has_permission(request.user, 'user_ban'):
                 return redirect('/admin/permission-denied/')
             try:
-                target.banned = False
-                target.banned_reason = None
-                target.banned_date = None
-                target.save()
-                moderation.invalidate_user_ban_cache(target)
+                from moderation import services as _mod
+                _mod.unban_user(target, actor=request.user)
             except Exception:
-                pass
+                try:
+                    target.banned = False
+                    target.banned_reason = None
+                    target.banned_date = None
+                    target.save()
+                    moderation.invalidate_user_ban_cache(target)
+                except Exception:
+                    pass
             return redirect(f"/admin/user/{user_id}/actions/")
 
         if action == "update_feature_bans":
@@ -823,7 +883,12 @@ def user_actions_view(request, user_id):
                 messages.error(request, "You cannot change feature bans on your own account.")
                 return redirect(f"/admin/user/{user_id}/actions/")
             ban_type_ids = request.POST.getlist('banned_from')
-            target.banned_from.set(BanType.objects.filter(id__in=ban_type_ids))
+            try:
+                from moderation import services as _mod
+                names = list(BanType.objects.filter(id__in=ban_type_ids).values_list('name', flat=True))
+                _mod.set_feature_bans(target, names, actor=request.user)
+            except Exception:
+                target.banned_from.set(BanType.objects.filter(id__in=ban_type_ids))
             messages.success(request, "Feature bans updated.")
             return redirect(f"/admin/user/{user_id}/actions/")
 
@@ -834,9 +899,13 @@ def user_actions_view(request, user_id):
             ban_id = request.POST.get('ban_id')
             try:
                 if ban_id:
-                    ip = BannedIps.objects.filter(id=ban_id).values_list('ip_address', flat=True).first()
-                    BannedIps.objects.filter(id=ban_id).delete()
-                    moderation.invalidate_ip_ban_cache(ip)
+                    try:
+                        from moderation import services as _mod
+                        _mod.unban_ip(int(ban_id), actor=request.user)
+                    except (TypeError, ValueError):
+                        ip = BannedIps.objects.filter(id=ban_id).values_list('ip_address', flat=True).first()
+                        BannedIps.objects.filter(id=ban_id).delete()
+                        moderation.invalidate_ip_ban_cache(ip)
             except Exception:
                 pass
             return redirect(f"/admin/user/{user_id}/actions/")
@@ -846,9 +915,87 @@ def user_actions_view(request, user_id):
             if not has_permission(request.user, 'user_ban'):
                 return redirect('/admin/permission-denied/')
             try:
+                from moderation import services as _mod
+                for ban in _mod.user_active_bans(target):
+                    if ban.kind == 'ip':
+                        _mod.unban_ip(ban.pk, actor=request.user)
+            except Exception:
+                pass
+            try:
                 ips = list(BannedIps.objects.filter(related_user=target).values_list('ip_address', flat=True))
                 BannedIps.objects.filter(related_user=target).delete()
                 moderation.invalidate_ip_ban_cache(*ips)
+            except Exception:
+                pass
+            return redirect(f"/admin/user/{user_id}/actions/")
+        # --- Unified moderation: warnings, notes, alt links -------------------
+        # Issue warning points (auto-bans on threshold)
+        if action == "warn_user":
+            if not has_permission(request.user, 'user_ban'):
+                return redirect('/admin/permission-denied/')
+            try:
+                from moderation import services as _mod
+                points = int(request.POST.get('points') or 1)
+                reason = request.POST.get('warn_reason', '').strip() or 'Manual warning'
+                _warning, triggered = _mod.add_warning(
+                    target, points=points, reason=reason, actor=request.user,
+                )
+                if triggered:
+                    messages.warning(request, "Warning issued. Threshold reached - user auto-banned.")
+                else:
+                    messages.success(request, f"Warning issued (+{points}).")
+            except Exception:
+                messages.error(request, "Failed to issue warning.")
+            return redirect(f"/admin/user/{user_id}/actions/")
+        # Clear all active warnings
+        if action == "clear_warnings":
+            if not has_permission(request.user, 'user_ban'):
+                return redirect('/admin/permission-denied/')
+            try:
+                from moderation import services as _mod
+                count = _mod.clear_warnings(target, actor=request.user)
+                messages.success(request, f"Cleared {count} warning(s).")
+            except Exception:
+                messages.error(request, "Failed to clear warnings.")
+            return redirect(f"/admin/user/{user_id}/actions/")
+        # Add a timeline note
+        if action == "add_note":
+            if not has_permission(request.user, 'user_edit'):
+                return redirect('/admin/permission-denied/')
+            try:
+                from moderation import services as _mod
+                note = request.POST.get('note', '').strip()
+                if note:
+                    _mod.log_event(subject=target, actor=request.user,
+                                   action='note', details=note)
+                    messages.success(request, "Note added to moderation timeline.")
+            except Exception:
+                messages.error(request, "Failed to add note.")
+            return redirect(f"/admin/user/{user_id}/actions/")
+        # Re-scan for linked (alt) accounts
+        if action == "refresh_alts":
+            if not has_permission(request.user, 'user_view'):
+                return redirect('/admin/permission-denied/')
+            try:
+                from moderation import services as _mod
+                found = _mod.find_alts(target)
+                messages.success(request, f"Alt scan complete: {len(found)} candidate(s).")
+            except Exception:
+                messages.error(request, "Alt scan failed.")
+            return redirect(f"/admin/user/{user_id}/actions/")
+        # Dismiss a linked-account entry
+        if action == "dismiss_alt":
+            if not has_permission(request.user, 'user_ban'):
+                return redirect('/admin/permission-denied/')
+            try:
+                from moderation.models import AltLink
+                from moderation import services as _mod
+                link_id = request.POST.get('link_id')
+                if link_id:
+                    AltLink.objects.filter(pk=link_id).update(dismissed=True)
+                    _mod.log_event(subject=target, actor=request.user,
+                                   action='alt_dismissed',
+                                   details=f"Dismissed alt link {link_id}")
             except Exception:
                 pass
             return redirect(f"/admin/user/{user_id}/actions/")
@@ -951,6 +1098,23 @@ def user_actions_view(request, user_id):
             d.ban_reason = db.reason if db else None
     except Exception:
         pass
+    # --- Unified moderation context (single-user queries only) ---------------
+    mod_warnings = []
+    mod_warning_points = 0
+    mod_threshold = 3
+    mod_events = []
+    mod_alts = []
+    mod_active_bans = []
+    try:
+        from moderation import services as _mod
+        mod_warnings = _mod.user_warnings(target, limit=50)
+        mod_warning_points = _mod.active_warning_points(target)
+        mod_threshold = _mod.warning_threshold()
+        mod_events = _mod.user_timeline(target, limit=50)
+        mod_alts = _mod.user_alt_links(target, limit=20)
+        mod_active_bans = _mod.user_active_bans(target)
+    except Exception:
+        pass
     return render(request, "user_actions.html", {
         "target": target,
         "admin_change_url": admin_change_url,
@@ -964,6 +1128,12 @@ def user_actions_view(request, user_id):
         "active_feature_bans": active_feature_bans,
         "masked_last_ip": masked_last_ip,
         "devices": devices,
+        "mod_warnings": mod_warnings,
+        "mod_warning_points": mod_warning_points,
+        "mod_threshold": mod_threshold,
+        "mod_events": mod_events,
+        "mod_alts": mod_alts,
+        "mod_active_bans": mod_active_bans,
     })
 
 
@@ -979,14 +1149,22 @@ def ban_user(request, user_id):
         return redirect('/admin/users-management/')
 
     if user.banned == True:
-        user.banned = False
-        user.save()
-        moderation.invalidate_user_ban_cache(user)
+        try:
+            from moderation import services as _mod
+            _mod.unban_user(user, actor=request.user, reason="Toggled via quick ban")
+        except Exception:
+            user.banned = False
+            user.save()
+            moderation.invalidate_user_ban_cache(user)
         return redirect("/admin/users-management/")
 
-    user.banned = True
-    user.save()
-    moderation.invalidate_user_ban_cache(user)
+    try:
+        from moderation import services as _mod
+        _mod.ban_user(user, reason="", actor=request.user, source="manual")
+    except Exception:
+        user.banned = True
+        user.save()
+        moderation.invalidate_user_ban_cache(user)
     return render(request, 'ban.html', {'user': user})
 
 
@@ -1013,28 +1191,31 @@ def restart_service(request):
 def submit_ban_user(request, user_id):
     if not has_permission(request.user, 'user_ban'):
         return redirect('/admin/permission-denied/')
-    
+
     user = CustomUser.objects.get(id=user_id)
     # Prevent banning your own account
     if request.user.id == user.id:
         messages.error(request, "You cannot ban your own account.")
         return redirect('/admin/users-management/')
-    user.banned = True
-    user.save()
+    try:
+        from moderation import services as _mod
+        _mod.ban_user(user, reason=request.POST.get('reason', '') or '',
+                      actor=request.user, source="manual")
+    except Exception:
+        user.banned = True
+        user.save()
     return redirect('/admin/users-management/')
 
 def submit_ip_ban_user(request, user_id):
     if not has_permission(request.user, 'user_ban'):
         return redirect('/admin/permission-denied/')
-    
+
     user = CustomUser.objects.get(id=user_id)
     # Prevent IP-banning your own account
     if request.user.id == user.id:
         messages.error(request, "You cannot IP-ban your own account.")
         return redirect('/admin/users-management/')
-    user.banned = True
-    user.save()
-
+    reason = request.POST.get('reason', 'No reason provided')
     ip = user.last_ip
 
     # Check if IP is a Docker/local address (172.x.x.x, 10.x.x.x, 192.168.x.x)
@@ -1047,14 +1228,27 @@ def submit_ip_ban_user(request, user_id):
     except (ValidationError, TypeError):  # TypeError covers ip=None
         ip = None
 
-    if ip:
-        BannedIps.objects.create(
-            ip_address=ip,
-            reason=request.POST.get('reason', 'No reason provided'),
-            related_user=user
-        )
-    else:
-        messages.error(request, "User banned but no valid IP found to ban.")
+    try:
+        from moderation import services as _mod
+        _mod.ban_user(user, reason=reason, actor=request.user, source="manual")
+        if ip:
+            banned = _mod.ban_ip_address(ip, reason=reason, related_user=user,
+                                         actor=request.user, source="manual")
+            if banned is None:
+                messages.error(request, "User banned but IP was not bannable (private/reserved).")
+        else:
+            messages.error(request, "User banned but no valid IP found to ban.")
+    except Exception:
+        user.banned = True
+        user.save()
+        if ip:
+            BannedIps.objects.create(
+                ip_address=ip,
+                reason=reason,
+                related_user=user
+            )
+        else:
+            messages.error(request, "User banned but no valid IP found to ban.")
 
     return redirect('/admin/users-management/')
 

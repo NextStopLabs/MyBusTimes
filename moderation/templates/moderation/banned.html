@@ -1,0 +1,29 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Banned — MyBusTimes</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:32px;max-width:560px;box-shadow:0 4px 24px rgba(0,0,0,.06)}
+h1{margin:0 0 8px;font-size:24px;color:#b91c1c}
+.muted{color:#64748b;font-size:14px}
+.reason{background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px;margin:16px 0;font-size:14px}
+a{color:#0b5ed7}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>⛔ You are banned</h1>
+<p class="muted">This {{ moderation.permanent|yesno:"ban is permanent,ban expires" }}{% if moderation.expires_at and not moderation.permanent %}: {{ moderation.expires_at }}{% endif %}.</p>
+{% if moderation.reasons %}
+<div class="reason">
+{% for r in moderation.reasons %}<div>{{ r }}</div>{% endfor %}
+</div>
+{% endif %}
+<p class="muted">If you think this is a mistake, please use the <a href="/help/">help page</a> to appeal.</p>
+</div>
+</body>
+</html>

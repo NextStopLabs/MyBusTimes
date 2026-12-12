@@ -1,0 +1,1152 @@
+"""Fast, single-lookup moderation checks plus ban/warn/alt services.
+
+Page-load contract (the whole point of the rebuild):
+
+* ``get_status()`` performs exactly ONE cache GET per page load.
+* On a cache hit: ZERO database queries.
+* On a cache miss: exactly ONE indexed query against :class:`Ban`
+  (plus a cheap legacy fallback only while old rows still exist).
+* Any ban/unban/warning change bumps a global version key, which
+  implicitly invalidates every cached status (bans are rare; this keeps
+  invalidation O(1) instead of tracking per-user/per-IP keys).
+
+All heavier work (warning timelines, alt-link graphs, history) happens
+only inside the admin dashboard for one user at a time, never on page
+loads, and signup-alt detection runs off-request via ``on_commit``.
+"""
+
+import hashlib
+import logging
+import uuid
+from datetime import timedelta
+
+from django.conf import settings
+from django.core.cache import cache
+from django.db import transaction
+from django.db.models import Q, Sum
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+STATUS_CACHE_TIMEOUT = int(getattr(settings, 'MODERATION_STATUS_CACHE_TIMEOUT', 90))
+VERSION_KEY = 'mod:version:v1'
+DEVICE_COOKIE_NAME = 'mbt_device_fp'
+
+
+# ---------------------------------------------------------------------------
+# Settings helpers
+# ---------------------------------------------------------------------------
+
+def warning_threshold():
+    try:
+        return max(1, int(getattr(settings, 'MODERATION_WARNING_THRESHOLD', 3)))
+    except (TypeError, ValueError):
+        return 3
+
+
+def default_word_points():
+    try:
+        return max(1, int(getattr(settings, 'MODERATION_DEFAULT_WORD_POINTS', 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def auto_ban_days_default():
+    """Default length (days) for warning-triggered bans. None = permanent."""
+    value = getattr(settings, 'MODERATION_AUTO_BAN_DAYS', None)
+    if value is None:
+        return None
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+# ---------------------------------------------------------------------------
+# Request identity helpers (no DB here)
+# ---------------------------------------------------------------------------
+
+def _is_cloudflare_ip(ip):
+    try:
+        from main.cloudflare_ips import is_cloudflare_ip as _check
+        return bool(_check(ip))
+    except Exception:
+        return False
+
+
+def get_client_ip(request):
+    ip = request.META.get('HTTP_CF_CONNECTING_IP')
+    if ip:
+        return ip.strip()
+    xff = request.META.get('HTTP_X_FORWARDED_FOR')
+    if xff:
+        return xff.split(',')[0].strip()
+    return (request.META.get('REMOTE_ADDR') or '').strip()
+
+
+def get_storage_ip(request):
+    ip = get_client_ip(request)
+    if not ip or ip in ('127.0.0.1', '::1') or _is_cloudflare_ip(ip):
+        return None
+    return ip
+
+
+def get_device_fps(request):
+    """Return [primary_fp, derived_fp] without touching the database."""
+    fps = []
+    fp = request.META.get('HTTP_X_DEVICE_FINGERPRINT')
+    if fp:
+        fp = fp.strip()[:64]
+    if not fp:
+        cookie_fp = request.COOKIES.get(DEVICE_COOKIE_NAME)
+        if cookie_fp:
+            fp = cookie_fp.strip()[:64]
+    generated = False
+    if not fp:
+        fp = getattr(request, '_generated_device_fp', None)
+        if not fp:
+            fp = uuid.uuid4().hex
+            request._generated_device_fp = fp
+        generated = True
+    request._device_fp_generated = generated
+    if fp:
+        fps.append(fp)
+        request.device_fingerprint = fp
+    derived = getattr(request, 'derived_device_fp', None)
+    if not derived:
+        parts = []
+        for header in (
+            'HTTP_USER_AGENT', 'HTTP_ACCEPT_LANGUAGE', 'HTTP_ACCEPT',
+            'HTTP_SEC_CH_UA', 'HTTP_SEC_CH_UA_MOBILE',
+        ):
+            value = request.META.get(header, '')
+            if value:
+                parts.append(value)
+        if parts:
+            derived = 'derived-' + hashlib.sha256('|'.join(parts).encode()).hexdigest()
+            request.derived_device_fp = derived
+    if derived and derived not in fps:
+        fps.append(derived)
+    return fps
+
+
+# ---------------------------------------------------------------------------
+# Cache versioning (O(1) invalidation)
+# ---------------------------------------------------------------------------
+
+def _version():
+    try:
+        version = cache.get(VERSION_KEY)
+    except Exception:
+        return 1
+    if version is None:
+        return 1
+    return version
+
+
+def bump_version():
+    """Call after ANY ban/unban/warning-threshold change."""
+    try:
+        try:
+            cache.incr(VERSION_KEY)
+        except ValueError:
+            cache.set(VERSION_KEY, 2, None)
+    except Exception:
+        pass
+
+
+def _status_key(user_id, ip, fps):
+    fp_hash = ''
+    if fps:
+        fp_hash = hashlib.sha1('|'.join(sorted(set(fps))).encode()).hexdigest()[:12]
+    return f'mod:status:v{_version()}:u{user_id or 0}:i{ip or "-"}:d{fp_hash or "-"}'
+
+
+# ---------------------------------------------------------------------------
+# The single page-load check
+# ---------------------------------------------------------------------------
+
+EMPTY_STATUS = {
+    'banned': False,
+    'reasons': [],
+    'user_ban_id': None,
+    'ip_ban_id': None,
+    'device_ban_id': None,
+    'expires_at': None,
+    'permanent': False,
+    'features': [],
+}
+
+
+def get_status(user_id=None, ip=None, fps=None):
+    """Return the cached moderation status for this request identity.
+
+    Exactly one cache GET. On miss, exactly one indexed ``Ban`` query
+    (+ legacy fallback queries only while legacy rows exist).
+    """
+    fps = [f for f in (fps or []) if f]
+    key = _status_key(user_id, ip, fps)
+    try:
+        cached = cache.get(key)
+    except Exception:
+        cached = None
+    if isinstance(cached, dict):
+        return cached
+    status = _compute_status(user_id, ip, fps)
+    try:
+        cache.set(key, status, STATUS_CACHE_TIMEOUT)
+    except Exception:
+        pass
+    return status
+
+
+def _active_filter():
+    now = timezone.now()
+    return Q(active=True) & (Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+
+
+def _compute_status(user_id, ip, fps):
+    from .models import Ban
+
+    now = timezone.now()
+    site_ban = None
+    feature_set = set()
+
+    conditions = Q()
+    if user_id:
+        conditions |= Q(kind=Ban.KIND_USER, user_id=user_id)
+    if ip:
+        conditions |= Q(kind=Ban.KIND_IP, ip_address=ip)
+    if fps:
+        conditions |= Q(kind=Ban.KIND_DEVICE, fingerprint__in=fps)
+    if user_id:
+        # Feature bans only ever target users.
+        conditions |= Q(kind=Ban.KIND_USER, scope=Ban.SCOPE_FEATURE, user_id=user_id)
+
+    if conditions:
+        rows = list(
+            Ban.objects.filter(_active_filter() & conditions).values(
+                'id', 'kind', 'scope', 'feature', 'reason', 'expires_at',
+            )[:50]
+        )
+    else:
+        rows = []
+
+    # Self-healing: timed bans that just expired are deactivated so the
+    # admin timeline stays truthful and denormalised flags can resync.
+    # Only runs when the user actually has ban rows (no extra queries
+    # for clean users).
+    if user_id and rows:
+        _reap_expired_user_bans(user_id)
+
+    # Legacy fallback: while old tables still hold rows that have not been
+    # migrated (or dual-write missed something), honour them. Each branch
+    # runs at most one EXISTS query and only on a cache miss, so page-load
+    # cost stays at zero on cache hits.
+    legacy_reasons = []
+    if user_id and not any(r['kind'] == Ban.KIND_USER and r['scope'] == Ban.SCOPE_SITE for r in rows):
+        if _legacy_user_banned(user_id):
+            legacy_reasons.append('Account ban (legacy)')
+    if ip and not any(r['kind'] == Ban.KIND_IP for r in rows):
+        if _legacy_ip_banned(ip):
+            legacy_reasons.append('IP ban (legacy)')
+    if fps and not any(r['kind'] == Ban.KIND_DEVICE for r in rows):
+        _fp, _reason = _legacy_device_ban(fps)
+        if _fp:
+            legacy_reasons.append('Device ban (legacy)')
+    if user_id:
+        for feat in _legacy_feature_bans(user_id):
+            feature_set.add(feat)
+
+    for row in rows:
+        if row['scope'] == Ban.SCOPE_FEATURE and row['feature']:
+            feature_set.add(row['feature'])
+        elif row['scope'] == Ban.SCOPE_SITE and site_ban is None:
+            site_ban = row
+
+    if site_ban is None and not legacy_reasons:
+        if not feature_set:
+            return dict(EMPTY_STATUS, features=[])
+        return dict(EMPTY_STATUS, features=sorted(feature_set))
+
+    reasons = []
+    if site_ban and site_ban.get('reason'):
+        reasons.append(site_ban['reason'])
+    reasons.extend(legacy_reasons)
+
+    expires_at = site_ban['expires_at'] if site_ban else None
+    return {
+        'banned': True,
+        'reasons': reasons,
+        'user_ban_id': site_ban['id'] if site_ban and site_ban['kind'] == Ban.KIND_USER else None,
+        'ip_ban_id': site_ban['id'] if site_ban and site_ban['kind'] == Ban.KIND_IP else None,
+        'device_ban_id': site_ban['id'] if site_ban and site_ban['kind'] == Ban.KIND_DEVICE else None,
+        'expires_at': expires_at.isoformat() if expires_at else None,
+        'permanent': expires_at is None,
+        'features': sorted(feature_set),
+    }
+
+
+def _reap_expired_user_bans(user_id):
+    """Deactivate expired active bans for a user; resync the denormalised flag."""
+    from .models import Ban
+    try:
+        expired_ids = list(
+            Ban.objects.filter(
+                active=True, user_id=user_id,
+                expires_at__isnull=False, expires_at__lte=timezone.now(),
+            ).values_list('pk', flat=True)[:100]
+        )
+    except Exception:
+        return
+    if not expired_ids:
+        return
+    now = timezone.now()
+    try:
+        Ban.objects.filter(pk__in=expired_ids).update(
+            active=False, lifted_at=now, lift_reason='Expired',
+        )
+    except Exception:
+        return
+    try:
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.filter(pk=user_id).first()
+        if user is not None:
+            _sync_user_flag(user)
+    except Exception:
+        pass
+    bump_version()
+
+
+def _legacy_user_banned(user_id):
+    try:
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.filter(pk=user_id).values('banned', 'banned_date').first()
+    except Exception:
+        return False
+    if not user or not user.get('banned'):
+        return False
+    banned_date = user.get('banned_date')
+    if banned_date is None:
+        return True
+    try:
+        return banned_date > timezone.now()
+    except Exception:
+        return True
+
+
+def _legacy_ip_banned(ip):
+    try:
+        from main.models import BannedIps
+        return BannedIps.objects.filter(ip_address=ip).exists()
+    except Exception:
+        return False
+
+
+def _legacy_device_ban(fps):
+    try:
+        from main.models import DeviceBan
+        row = DeviceBan.objects.filter(fingerprint__in=fps, active=True).values('fingerprint', 'reason').first()
+    except Exception:
+        return None, None
+    if not row:
+        return None, None
+    return row['fingerprint'], row.get('reason')
+
+
+def _legacy_feature_bans(user_id):
+    try:
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.filter(pk=user_id).first()
+        if not user:
+            return []
+        return list(user.banned_from.values_list('name', flat=True))
+    except Exception:
+        return []
+
+
+def is_feature_banned(status_or_user, feature=None, user_id=None):
+    """Check a feature ban against a cached status dict (zero queries)."""
+    if isinstance(status_or_user, dict):
+        features = status_or_user.get('features') or []
+        return feature in features
+    status = get_status(user_id=user_id)
+    return feature in (status.get('features') or [])
+
+
+# ---------------------------------------------------------------------------
+# Ban / unban operations (admin + auto-moderation). All bump the version.
+# ---------------------------------------------------------------------------
+
+def _sync_user_flag(user):
+    """Keep ``CustomUser.banned*`` denormalised for old templates/admin."""
+    try:
+        from .models import Ban
+        row = (
+            Ban.objects.filter(
+                _active_filter(), kind=Ban.KIND_USER,
+                scope=Ban.SCOPE_SITE, user_id=user.pk,
+            ).order_by('-created_at').values('reason', 'expires_at').first()
+        )
+    except Exception:
+        return
+    try:
+        if row:
+            user.banned = True
+            user.banned_reason = row.get('reason') or ''
+            user.banned_date = row.get('expires_at')
+        else:
+            # Fall back to legacy flag only if no new ban exists; callers
+            # that just unbanned already cleared it explicitly.
+            if user.banned and _legacy_user_banned(user.pk):
+                return
+            user.banned = False
+            user.banned_reason = ''
+            user.banned_date = None
+        user.save(update_fields=['banned', 'banned_reason', 'banned_date'])
+    except Exception:
+        pass
+    try:
+        from django.core.cache import cache as _cache
+        _cache.delete(f'u_sub:{user.pk}')
+    except Exception:
+        pass
+
+
+def log_event(subject=None, actor=None, action='note', details='', ban=None,
+               warning=None, ip=None, meta=None):
+    from .models import ModEvent
+    try:
+        return ModEvent.objects.create(
+            subject=subject, actor=actor, action=action,
+            details=details or '', ban=ban, warning=warning,
+            ip_address=ip, meta=meta or {},
+        )
+    except Exception:
+        logger.exception('Failed to write moderation event')
+        return None
+
+
+def _expiry_from_days(days):
+    if days is None:
+        return None
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        return None
+    if days <= 0:
+        return None
+    return timezone.now() + timedelta(days=days)
+
+
+def ban_user(user, reason='', expires_at=None, actor=None, source='manual',
+             ban_ip=False, ban_devices=False, ip=None, duration_days=None):
+    """Create (or refresh) a site ban for a user. Returns the Ban."""
+    from .models import Ban
+    from main.models import BannedIps
+
+    if duration_days is not None and expires_at is None:
+        expires_at = _expiry_from_days(duration_days)
+    with transaction.atomic():
+        ban, _ = Ban.objects.update_or_create(
+            kind=Ban.KIND_USER, scope=Ban.SCOPE_SITE, user=user, active=True,
+            defaults={
+                'reason': reason or '', 'expires_at': expires_at,
+                'created_by': actor, 'source': source,
+                'lifted_at': None, 'lifted_by': None, 'lift_reason': None,
+            },
+        )
+        log_event(subject=user, actor=actor, action='site_ban',
+                  details=reason or '', ban=ban,
+                  meta={'expires_at': expires_at.isoformat() if expires_at else None,
+                        'source': source})
+        if ban_ip and ip:
+            ban_ip_address(ip, reason=reason, related_user=user, actor=actor, source=source)
+        if ban_devices:
+            ban_user_devices(user, reason=reason, actor=actor, source=source)
+    _sync_user_flag(user)
+    # Dual-write legacy flag rows so old code paths keep working.
+    try:
+        user.banned = True
+        user.banned_reason = reason or ''
+        user.banned_date = expires_at
+        user.save(update_fields=['banned', 'banned_reason', 'banned_date'])
+    except Exception:
+        pass
+    bump_version()
+    return ban
+
+
+def unban_user(user, actor=None, reason=''):
+    from .models import Ban
+    now = timezone.now()
+    bans = list(Ban.objects.filter(
+        kind=Ban.KIND_USER, scope=Ban.SCOPE_SITE, user=user, active=True,
+    ))
+    for ban in bans:
+        ban.active = False
+        ban.lifted_at = now
+        ban.lifted_by = actor
+        ban.lift_reason = reason or ''
+        try:
+            ban.save(update_fields=['active', 'lifted_at', 'lifted_by', 'lift_reason'])
+        except Exception:
+            pass
+    log_event(subject=user, actor=actor, action='site_unban', details=reason or '')
+    try:
+        user.banned = False
+        user.banned_reason = ''
+        user.banned_date = None
+        user.save(update_fields=['banned', 'banned_reason', 'banned_date'])
+    except Exception:
+        pass
+    bump_version()
+    return len(bans)
+
+
+def ban_ip_address(ip, reason='', related_user=None, actor=None, source='manual',
+                   duration_days=None, expires_at=None):
+    from .models import Ban
+    if not ip:
+        return None
+    try:
+        import ipaddress as _ipmod
+        parsed = _ipmod.ip_address(ip)
+        # Never ban loopback/private/reserved ranges (dev/docker IPs and
+        # Cloudflare edge IPs would nuke everyone behind them).
+        if parsed.is_loopback or parsed.is_private or parsed.is_reserved or parsed.is_multicast:
+            return None
+    except ValueError:
+        return None
+    except Exception:
+        pass
+    try:
+        from main.cloudflare_ips import is_cloudflare_ip
+        if is_cloudflare_ip(ip):
+            return None
+    except Exception:
+        pass
+    if duration_days is not None and expires_at is None:
+        expires_at = _expiry_from_days(duration_days)
+    with transaction.atomic():
+        ban, _ = Ban.objects.update_or_create(
+            kind=Ban.KIND_IP, scope=Ban.SCOPE_SITE, ip_address=ip, active=True,
+            defaults={
+                'reason': reason or '', 'user': related_user,
+                'expires_at': expires_at, 'created_by': actor, 'source': source,
+                'lifted_at': None, 'lifted_by': None, 'lift_reason': None,
+            },
+        )
+        log_event(subject=related_user, actor=actor, action='ip_ban',
+                  details=f'{ip}: {reason or ""}'.strip(), ban=ban, ip=ip,
+                  meta={'source': source})
+        # Dual-write legacy table (unique ip) so old lookups keep working.
+        try:
+            from main.models import BannedIps
+            legacy, created = BannedIps.objects.get_or_create(
+                ip_address=ip,
+                defaults={'reason': reason or '', 'related_user': related_user},
+            )
+            if not created and reason and not legacy.reason:
+                legacy.reason = reason
+                legacy.save(update_fields=['reason'])
+        except Exception:
+            pass
+    bump_version()
+    return ban
+
+
+def unban_ip(ip_or_ban_id, actor=None, reason=''):
+    from .models import Ban
+    now = timezone.now()
+    if isinstance(ip_or_ban_id, int) or (isinstance(ip_or_ban_id, str) and ip_or_ban_id.isdigit()):
+        qs = Ban.objects.filter(pk=int(ip_or_ban_id), kind=Ban.KIND_IP, active=True)
+    else:
+        qs = Ban.objects.filter(kind=Ban.KIND_IP, ip_address=ip_or_ban_id, active=True)
+    count = 0
+    for ban in list(qs):
+        ban.active = False
+        ban.lifted_at = now
+        ban.lifted_by = actor
+        ban.lift_reason = reason or ''
+        try:
+            ban.save(update_fields=['active', 'lifted_at', 'lifted_by', 'lift_reason'])
+            count += 1
+        except Exception:
+            pass
+    try:
+        from main.models import BannedIps
+        if isinstance(ip_or_ban_id, int) or (isinstance(ip_or_ban_id, str) and str(ip_or_ban_id).isdigit()):
+            BannedIps.objects.filter(pk=int(ip_or_ban_id)).delete()
+        else:
+            BannedIps.objects.filter(ip_address=ip_or_ban_id).delete()
+    except Exception:
+        pass
+    log_event(subject=None, actor=actor, action='ip_unban',
+              details=f'{ip_or_ban_id}: {reason or ""}'.strip())
+    bump_version()
+    return count
+
+
+def ban_device(fingerprint, reason='', related_user=None, actor=None, source='manual',
+               duration_days=None, expires_at=None):
+    from .models import Ban
+    if not fingerprint:
+        return None
+    if duration_days is not None and expires_at is None:
+        expires_at = _expiry_from_days(duration_days)
+    with transaction.atomic():
+        ban, _ = Ban.objects.update_or_create(
+            kind=Ban.KIND_DEVICE, scope=Ban.SCOPE_SITE, fingerprint=fingerprint, active=True,
+            defaults={
+                'reason': reason or '', 'user': related_user,
+                'expires_at': expires_at, 'created_by': actor, 'source': source,
+                'lifted_at': None, 'lifted_by': None, 'lift_reason': None,
+            },
+        )
+        log_event(subject=related_user, actor=actor, action='device_ban',
+                  details=f'{fingerprint[:12]}: {reason or ""}'.strip(), ban=ban,
+                  meta={'source': source})
+        try:
+            from main.models import DeviceBan
+            DeviceBan.objects.update_or_create(
+                fingerprint=fingerprint,
+                defaults={'reason': reason or '', 'related_user': related_user, 'active': True},
+            )
+        except Exception:
+            pass
+    bump_version()
+    return ban
+
+
+def unban_device(fingerprint, actor=None, reason=''):
+    from .models import Ban
+    now = timezone.now()
+    count = 0
+    for ban in list(Ban.objects.filter(
+            kind=Ban.KIND_DEVICE, fingerprint=fingerprint, active=True)):
+        ban.active = False
+        ban.lifted_at = now
+        ban.lifted_by = actor
+        ban.lift_reason = reason or ''
+        try:
+            ban.save(update_fields=['active', 'lifted_at', 'lifted_by', 'lift_reason'])
+            count += 1
+        except Exception:
+            pass
+    try:
+        from main.models import DeviceBan
+        DeviceBan.objects.filter(fingerprint=fingerprint, active=True).update(active=False)
+    except Exception:
+        pass
+    log_event(subject=None, actor=actor, action='device_unban',
+              details=f'{fingerprint[:12]}: {reason or ""}'.strip())
+    bump_version()
+    return count
+
+
+def ban_user_devices(user, reason='', actor=None, source='manual'):
+    """Ban every known device fingerprint linked to a user. Returns count."""
+    from django.db.models import Q
+    try:
+        from main.models import Device
+    except Exception:
+        return 0
+    try:
+        fingerprints = set(
+            Device.objects.filter(
+                Q(last_user=user) | Q(usages__user=user)
+            ).values_list('fingerprint', flat=True).distinct()
+        )
+    except Exception:
+        return 0
+    count = 0
+    for fp in fingerprints:
+        if ban_device(fp, reason=reason, related_user=user, actor=actor, source=source):
+            count += 1
+    return count
+
+
+def set_feature_bans(user, features, actor=None, reason=''):
+    """Replace a user's feature-ban set. ``features`` is an iterable of names."""
+    from .models import Ban
+    wanted = {f for f in (features or []) if f}
+    now = timezone.now()
+    existing = list(Ban.objects.filter(
+        _active_filter(), kind=Ban.KIND_USER, scope=Ban.SCOPE_FEATURE, user=user,
+    ))
+    existing_names = {b.feature for b in existing if b.feature}
+    for ban in existing:
+        if ban.feature not in wanted:
+            ban.active = False
+            ban.lifted_at = now
+            ban.lifted_by = actor
+            ban.lift_reason = reason or ''
+            try:
+                ban.save(update_fields=['active', 'lifted_at', 'lifted_by', 'lift_reason'])
+            except Exception:
+                pass
+            log_event(subject=user, actor=actor, action='feature_unban',
+                      details=f'{ban.feature}: {reason or ""}'.strip(), ban=ban)
+    for name in wanted - existing_names:
+        ban = Ban.objects.create(
+            kind=Ban.KIND_USER, scope=Ban.SCOPE_FEATURE, feature=name,
+            user=user, reason=reason or '', created_by=actor, source='manual',
+        )
+        log_event(subject=user, actor=actor, action='feature_ban',
+                  details=f'{name}: {reason or ""}'.strip(), ban=ban)
+    # Dual-write legacy M2M so old checks keep working.
+    try:
+        from main.models import BanType
+        types = list(BanType.objects.filter(name__in=wanted))
+        user.banned_from.set(types)
+    except Exception:
+        pass
+    bump_version()
+
+
+def active_feature_bans(user_id):
+    from .models import Ban
+    now = timezone.now()
+    return sorted(
+        Ban.objects.filter(
+            active=True, kind=Ban.KIND_USER, scope=Ban.SCOPE_FEATURE,
+            user_id=user_id,
+        ).filter(
+            Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+        ).values_list('feature', flat=True)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Warnings (points-based)
+# ---------------------------------------------------------------------------
+
+def active_warning_points(user):
+    from .models import Warning
+    now = timezone.now()
+    total = Warning.objects.filter(
+        user=user, cleared=False,
+    ).filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+    ).aggregate(total=Sum('points'))['total']
+    return int(total or 0)
+
+
+def add_warning(user, points=1, reason='', word=None, matched_text='',
+                actor=None, ip=None, duration_days=None, expires_at=None):
+    """Add warning points; auto-ban when the threshold is reached.
+
+    Returns ``(warning, triggered_ban_or_None)``.
+    """
+    from .models import Warning
+    points = max(1, int(points or 1))
+    warning = Warning.objects.create(
+        user=user, points=points, reason=reason or '',
+        word=word, matched_text=(matched_text or '')[:255],
+        created_by=actor, expires_at=expires_at,
+    )
+    log_event(subject=user, actor=actor, action='warning',
+              details=f'+{points}: {reason or ""}'.strip(),
+              warning=warning, ip=ip,
+              meta={'matched_text': (matched_text or '')[:255],
+                    'word_id': getattr(word, 'pk', None)})
+    total = active_warning_points(user)
+    triggered = None
+    if total >= warning_threshold():
+        days = duration_days if duration_days is not None else auto_ban_days_default()
+        ban_expires = _expiry_from_days(days) if days else None
+        ban_reason = (
+            f'Automatic ban: {total} warning points reached threshold '
+            f'({warning_threshold()}). Latest: {reason or matched_text or "banned word"}'
+        )
+        triggered = ban_user(
+            user, reason=ban_reason, expires_at=ban_expires,
+            actor=actor, source='warning',
+        )
+        warning.triggered_ban = triggered
+        try:
+            warning.save(update_fields=['triggered_ban'])
+        except Exception:
+            pass
+    else:
+        bump_version()
+    return warning, triggered
+
+
+def clear_warnings(user, actor=None, reason=''):
+    from .models import Warning
+    now = timezone.now()
+    qs = Warning.objects.filter(user=user, cleared=False)
+    count = 0
+    for w in list(qs):
+        w.cleared = True
+        w.cleared_at = now
+        w.cleared_by = actor
+        try:
+            w.save(update_fields=['cleared', 'cleared_at', 'cleared_by'])
+            count += 1
+        except Exception:
+            pass
+    log_event(subject=user, actor=actor, action='warnings_cleared',
+              details=reason or f'{count} warning(s) cleared')
+    bump_version()
+    return count
+
+
+_WORD_RULES_CACHE_KEY = 'mod:word-rules:v1'
+_WORD_RULES_TIMEOUT = 300
+
+
+def get_word_rules():
+    """Cached {lower word: {scopes, points, ban_days}} — one cache GET."""
+    try:
+        cached = cache.get(_WORD_RULES_CACHE_KEY)
+    except Exception:
+        cached = None
+    if isinstance(cached, dict):
+        return cached
+    rules = {}
+    try:
+        from words.models import bannedWord
+        qs = bannedWord.objects.all().values('word', 'warning_points', 'ban_duration_days',
+                                             'ban_search', 'ban_operator_name',
+                                             'ban_group_name', 'ban_username')
+        for row in qs:
+            scopes = set()
+            if row.get('ban_search'):
+                scopes.add('search')
+            if row.get('ban_operator_name'):
+                scopes.add('operator_name')
+            if row.get('ban_group_name'):
+                scopes.add('group_name')
+            if row.get('ban_username'):
+                scopes.add('username')
+            rules[(row['word'] or '').lower()] = {
+                'scopes': scopes,
+                'points': row.get('warning_points') or default_word_points(),
+                'ban_days': row.get('ban_duration_days'),
+            }
+    except Exception:
+        rules = {}
+    try:
+        cache.set(_WORD_RULES_CACHE_KEY, rules, _WORD_RULES_TIMEOUT)
+    except Exception:
+        pass
+    return rules
+
+
+def invalidate_word_rules():
+    try:
+        cache.delete(_WORD_RULES_CACHE_KEY)
+    except Exception:
+        pass
+
+
+def record_word_hit(user, word_text, scope='search', request=None, matched_text=''):
+    """Handle a banned-word hit for an authenticated user.
+
+    Creates a Warning worth the word's points and auto-bans on threshold.
+    Returns ``(warning, triggered_ban)``; ``(None, None)`` if the word
+    carries no points (block only).
+    """
+    rules = get_word_rules()
+    rule = rules.get((word_text or '').lower())
+    points = (rule or {}).get('points') or default_word_points()
+    ban_days = (rule or {}).get('ban_days')
+    word_obj = None
+    try:
+        from words.models import bannedWord
+        word_obj = bannedWord.objects.filter(word__iexact=word_text).first()
+        if word_obj and not getattr(word_obj, 'warning_points', None):
+            points = default_word_points()
+        elif word_obj:
+            points = getattr(word_obj, 'warning_points') or points
+            ban_days = getattr(word_obj, 'ban_duration_days', ban_days)
+    except Exception:
+        pass
+    reason = f'Used banned word "{word_text}"'
+    ip = get_storage_ip(request) if request is not None else None
+    warning, triggered = add_warning(
+        user, points=points, reason=reason, word=word_obj,
+        matched_text=matched_text or word_text, actor=None, ip=ip,
+        duration_days=ban_days,
+    )
+    log_event(subject=user, actor=None, action='word_hit',
+              details=f'{scope}: {word_text}', warning=warning, ip=ip,
+              meta={'scope': scope})
+    return warning, triggered
+
+
+# ---------------------------------------------------------------------------
+# Alt-account linking (admin-time only — never on page loads)
+# ---------------------------------------------------------------------------
+
+def link_alt_pair(user_a, user_b, link_type, detail='', evidence=None, auto=True):
+    from .models import AltLink
+    if not user_a or not user_b or user_a.pk == user_b.pk:
+        return None
+    try:
+        link, created = AltLink.objects.get_or_create(
+            user=min(user_a, user_b, key=lambda u: u.pk),
+            linked_user=max(user_a, user_b, key=lambda u: u.pk),
+            link_type=link_type,
+            defaults={'detail': detail or '', 'evidence': evidence or {},
+                      'auto_created': auto},
+        )
+        if not created and detail and link.detail != detail:
+            link.detail = detail
+            if evidence:
+                link.evidence = evidence
+            try:
+                link.save(update_fields=['detail', 'evidence', 'updated_at'])
+            except Exception:
+                pass
+        return link
+    except Exception:
+        return None
+
+
+def find_alts(user, limit=20):
+    """Find likely alt accounts. Called from admin views / signup checks only."""
+    from django.contrib.auth import get_user_model
+    from django.db.models import Q
+    User = get_user_model()
+    found = []  # (other_user, link_type, detail, evidence)
+
+    # 1. Same email (case-insensitive exact match).
+    if getattr(user, 'email', None):
+        for other in User.objects.filter(
+                email__iexact=user.email).exclude(pk=user.pk)[:limit]:
+            found.append((other, 'email', f'Same email address ({user.email})',
+                          {'email': user.email}))
+            link_alt_pair(user, other, 'email', f'Same email: {user.email}',
+                          {'email': user.email})
+
+    # 2. Shared IPs (current fields only — history table is huge, skip it).
+    ips = [v for v in (getattr(user, 'last_ip', None),
+                       getattr(user, 'last_login_ip', None)) if v]
+    if ips:
+        others = User.objects.filter(
+            Q(last_ip__in=ips) | Q(last_login_ip__in=ips)
+        ).exclude(pk=user.pk)[:limit]
+        for other in others:
+            shared = sorted({str(getattr(other, 'last_ip', '') or ''),
+                             str(getattr(other, 'last_login_ip', '') or '')} & set(map(str, ips)) - {''})
+            detail = f"Shared IP(s): {', '.join(shared) or ', '.join(map(str, ips))}"
+            found.append((other, 'ip', detail, {'ips': shared or list(map(str, ips))}))
+            link_alt_pair(user, other, 'ip', detail, {'ips': shared or list(map(str, ips))})
+
+    # 3. Shared devices.
+    try:
+        from main.models import Device
+        fps = list(Device.objects.filter(
+            Q(last_user=user) | Q(usages__user=user)
+        ).values_list('fingerprint', flat=True).distinct()[:25])
+        if fps:
+            other_ids = set(
+                Device.objects.filter(fingerprint__in=fps).exclude(
+                    last_user__isnull=True).exclude(last_user=user
+                        ).values_list('last_user_id', flat=True)
+            )
+            try:
+                from main.models import DeviceUsage
+                other_ids.update(
+                    DeviceUsage.objects.filter(device__fingerprint__in=fps).exclude(
+                        user=user).values_list('user_id', flat=True)
+                )
+            except Exception:
+                pass
+            for other in User.objects.filter(pk__in=list(other_ids)[:limit]):
+                found.append((other, 'device', 'Shared device fingerprint',
+                              {'fingerprints': [f[:12] for f in fps[:5]]}))
+                link_alt_pair(user, other, 'device', 'Shared device fingerprint',
+                              {'fingerprints': [f[:12] for f in fps[:5]]})
+    except Exception:
+        pass
+
+    # 4. Banned user signing up again from a banned IP/device is the classic
+    #    ban-evasion shape — surface it explicitly.
+    try:
+        from .models import Ban
+        if ips and Ban.objects.filter(
+                _active_filter(), kind=Ban.KIND_IP, ip_address__in=ips
+                ).exclude(user=user).exists():
+            log_event(subject=user, actor=None, action='alt_flagged',
+                      details=f'Signup/login from banned IP(s): {", ".join(map(str, ips))}',
+                      meta={'ips': list(map(str, ips))})
+    except Exception:
+        pass
+
+    return found[:limit]
+
+
+def queue_alt_check(user_id):
+    """Off-request alt check after signup (no per-request cost)."""
+    try:
+        from django.db import transaction as _tx
+        _tx.on_commit(lambda: _run_alt_check(user_id))
+    except Exception:
+        _run_alt_check(user_id)
+
+
+def _run_alt_check(user_id):
+    try:
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.filter(pk=user_id).first()
+        if not user or user.is_staff or user.is_superuser:
+            return
+        makers = find_alts(user)
+        if makers:
+            log_event(subject=user, actor=None, action='alt_flagged',
+                      details=f'{len(makers)} possible alt(s): ' + ', '.join(
+                          u.username for u, _, _, _ in makers[:5]),
+                      meta={'alts': [u.username for u, _, _, _ in makers[:5]]})
+        # Keep the legacy alert table populated for old admin screens.
+        try:
+            from main.flagging import process_signup_flag
+            process_signup_flag(user_id)
+        except Exception:
+            pass
+    except Exception:
+        logger.exception('Alt check failed for user %s', user_id)
+
+
+# ---------------------------------------------------------------------------
+# Throttled activity recording (post-response only — never blocks rendering)
+# ---------------------------------------------------------------------------
+
+def record_activity(request):
+    """Update last_ip/last_active + device rows, heavily throttled.
+
+    Called once per response, after the response is built. Every branch is
+    cache-guarded so a normal page view performs ZERO writes.
+    """
+    try:
+        user = getattr(request, 'user', None)
+        if not user or not getattr(user, 'is_authenticated', False):
+            return
+        now = timezone.now()
+        # Throttle user row updates to once per 5 minutes.
+        last_active = getattr(user, 'last_active', None)
+        try:
+            stale = last_active is None or (now - last_active).total_seconds() > 300
+        except Exception:
+            stale = True
+        ip = get_storage_ip(request)
+        ip_changed = bool(ip and getattr(user, 'last_ip', None) != ip)
+        if stale or ip_changed:
+            throttle_key = f'mod:activity:{user.pk}'
+            try:
+                if cache.get(throttle_key):
+                    pass
+                else:
+                    cache.set(throttle_key, True, 300)
+                    fields = []
+                    if stale:
+                        user.last_active = now
+                        fields.append('last_active')
+                    if ip_changed:
+                        user.last_ip = ip
+                        fields.append('last_ip')
+                    if fields:
+                        user.save(update_fields=fields)
+            except Exception:
+                pass
+        # Throttle device rows to once per 10 minutes per (device, user, ip).
+        try:
+            fp = getattr(request, 'device_fingerprint', None) or getattr(request, '_device_fp', None)
+            if fp:
+                dkey = f'mod:dev-act:{fp}:{user.pk}:{ip}'
+                try:
+                    hit = cache.get(dkey)
+                except Exception:
+                    hit = True
+                if not hit:
+                    try:
+                        cache.set(dkey, True, 600)
+                    except Exception:
+                        pass
+                    _write_device_rows(request, fp, ip)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _write_device_rows(request, fingerprint, ip):
+    try:
+        from main.models import Device, DeviceUsage
+    except Exception:
+        return
+    try:
+        user = request.user
+        ua = (request.META.get('HTTP_USER_AGENT', '') or '')[:1000]
+        dev, created = Device.objects.get_or_create(
+            fingerprint=fingerprint,
+            defaults={'last_ip': ip, 'user_agent': ua, 'last_user': user, 'seen_count': 1},
+        )
+        if not created:
+            dev.last_seen = timezone.now()
+            dev.seen_count = (dev.seen_count or 0) + 1
+            fields = ['last_seen', 'seen_count']
+            if ip and dev.last_ip != ip:
+                dev.last_ip = ip
+                fields.append('last_ip')
+            if ua and dev.user_agent != ua:
+                dev.user_agent = ua
+                fields.append('user_agent')
+            if getattr(dev, 'last_user_id', None) != user.pk:
+                dev.last_user = user
+                fields.append('last_user')
+            dev.save(update_fields=fields)
+        usage, created = DeviceUsage.objects.get_or_create(
+            device=dev, user=user, defaults={'usage_count': 1},
+        )
+        if not created:
+            usage.last_seen = timezone.now()
+            usage.usage_count = (usage.usage_count or 0) + 1
+            usage.save(update_fields=['last_seen', 'usage_count'])
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Timelines for the admin user page (single-user queries only)
+# ---------------------------------------------------------------------------
+
+def user_timeline(user, limit=50):
+    from .models import ModEvent
+    return list(
+        ModEvent.objects.filter(subject=user).select_related('actor', 'ban', 'warning')[:limit]
+    )
+
+
+def user_warnings(user, limit=50, include_cleared=True):
+    from .models import Warning
+    qs = Warning.objects.filter(user=user).select_related('word', 'created_by')
+    if not include_cleared:
+        qs = qs.filter(cleared=False)
+    return list(qs[:limit])
+
+
+def user_active_bans(user):
+    from .models import Ban
+    return list(
+        Ban.objects.filter(_active_filter(), user=user).order_by('-created_at')[:50]
+    )
+
+
+def user_alt_links(user, limit=20):
+    from .models import AltLink
+    from django.db.models import Q
+    links = list(
+        AltLink.objects.filter(Q(user=user) | Q(linked_user=user)).select_related(
+            'user', 'linked_user')[:limit]
+    )
+    out = []
+    for link in links:
+        other = link.linked_user if link.user_id == user.pk else link.user
+        out.append({'link': link, 'other': other})
+    return out

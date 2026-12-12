@@ -4,6 +4,7 @@ from main.models import BannedIps
 from django.utils import timezone
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
+from django.core.cache import cache
 import re
 import requests
 from django.conf import settings
@@ -60,6 +61,23 @@ def get_real_ip(request):
 
     return request.META.get('REMOTE_ADDR', '').strip()
 
+def get_whitelisted_set():
+    """Cached lowercase whitelist - avoids a DB hit on every text scan."""
+    try:
+        cached = cache.get('mod:whitelist:v1')
+    except Exception:
+        cached = None
+    if isinstance(cached, set):
+        return cached
+    values = set(
+        w.lower() for w in whitelistedWord.objects.values_list('word', flat=True)
+    )
+    try:
+        cache.set('mod:whitelist:v1', values, 300)
+    except Exception:
+        pass
+    return values
+
 def ban_ip(request, banned_word):
     ip = get_real_ip(request)
 
@@ -71,20 +89,34 @@ def ban_ip(request, banned_word):
     if is_cloudflare_ip(ip):
         send_to_discord_embed(
             discord_id,
-            "⚠️ Ban Prevented",
+            "Ban Prevented",
             f"Attempted ban on Cloudflare IP `{ip}` was blocked for safety."
         )
         return
 
-    # Create or update ban entry
-    ban, created = BannedIps.objects.get_or_create(
-        ip_address=ip,
-        defaults={
-            "banned_at": timezone.now(),
-            "related_user": request.user if request.user.is_authenticated else None,
-            "reason": f'Used banned word "{banned_word}" in text scan'
-        }
-    )
+    # Route through the unified moderation system (dual-writes legacy row).
+    try:
+        from moderation import services as mod
+        ban = mod.ban_ip_address(
+            ip,
+            reason=f'Used banned word "{banned_word}" in text scan',
+            related_user=request.user if request.user.is_authenticated else None,
+            source='word',
+        )
+    except Exception:
+        logger.exception("Unified IP ban failed, falling back to legacy write")
+        ban = None
+        try:
+            ban, _created = BannedIps.objects.get_or_create(
+                ip_address=ip,
+                defaults={
+                    "banned_at": timezone.now(),
+                    "related_user": request.user if request.user.is_authenticated else None,
+                    "reason": f'Used banned word "{banned_word}" in text scan'
+                }
+            )
+        except Exception:
+            pass
 
     # Log to Discord
     send_to_discord_embed(
@@ -113,49 +145,81 @@ def check_string_view(request):
 
     words = [w for w in re.split(r'\s+', query) if w]
 
-    # Load word lists once for efficiency
-    banned_words = bannedWord.objects.all()
-    if scope != 'all':
-        banned_words = banned_words.filter(**{bannedWord.SCOPE_FIELD_MAP[scope]: True})
-
-    banned_set = set(b.lower() for b in banned_words.values_list('word', flat=True))
-    whitelisted_set = set(w.lower() for w in whitelistedWord.objects.values_list('word', flat=True))
-    insta_ban_set = set(b.lower() for b in banned_words.filter(insta_ban=True).values_list('word', flat=True))
+    # Load word rules once (single cached lookup) + cached whitelist.
+    from moderation import services as mod
+    rules = mod.get_word_rules()
+    whitelisted_set = get_whitelisted_set()
 
     results = []
-    insta_banned = False
-
-    word = ''
+    banned_hits = []  # (word, points, ban_days)
+    threshold = mod.warning_threshold()
 
     for w in words:
         lw = w.lower()
 
         if lw in whitelisted_set:
             status = 'ok'
-        elif lw in banned_set:
-            status = 'banned'
-            if lw in insta_ban_set:
-                insta_banned = True
         else:
-            status = 'ok'
+            rule = rules.get(lw)
+            in_scope = bool(rule) and (scope == 'all' or scope in rule['scopes'])
+            if in_scope:
+                status = 'banned'
+                banned_hits.append((w, rule['points'], rule['ban_days']))
+            else:
+                status = 'ok'
 
         results.append({'word': w, 'status': status})
 
-    # Handle user banning (if authenticated)
-    if insta_banned and request.user.is_authenticated:
-        ban_ip(request, query)
-        user = request.user
-        user.banned = True
-        user.banned_reason = f'Used banned word in text: "{query}"'
-        user.banned_date = "9999-12-31 23:59:59"
-        user.save(update_fields=['banned', 'banned_reason', 'banned_date'])
-    elif insta_banned:
-        ban_ip(request, query)
+    # Warning system: each hit adds the word's points to the user.
+    # Reaching the threshold auto-bans (e.g. a word worth `threshold`
+    # points bans on the first hit - the old "insta-ban" behaviour).
+    warnings_added = 0
+    total_points = None
+    auto_banned = False
+    insta_banned = False
 
+    request_user = getattr(request, 'user', None)
+    authenticated = bool(
+        request_user is not None
+        and getattr(request_user, 'is_authenticated', False)
+    )
+
+    if banned_hits and authenticated:
+        total_points = mod.active_warning_points(request.user)
+        for word_text, points, ban_days in banned_hits:
+            _warning, triggered = mod.record_word_hit(
+                request.user, word_text, scope=scope, request=request,
+                matched_text=query[:255],
+            )
+            warnings_added += points
+            if triggered is not None:
+                auto_banned = True
+        total_points = mod.active_warning_points(request.user)
+        insta_banned = auto_banned
+        if auto_banned:
+            send_to_discord_embed(
+                discord_id,
+                "User Auto-Banned",
+                f"User `{request.user.username}` was auto-banned after "
+                f"reaching {total_points} warning points (threshold {threshold}). "
+                f"Trigger: `{query[:200]}`."
+            )
+    elif banned_hits:
+        # Anonymous: no account to warn. Severe words (worth >= threshold
+        # points on a single hit) still IP-ban, as before.
+        for word_text, points, ban_days in banned_hits:
+            if points >= threshold:
+                insta_banned = True
+                ban_ip(request, query)
+                break
 
     return JsonResponse({
         'query': query,
         'scope': scope,
         'results': results,
         'insta_banned': insta_banned,
+        'warnings_added': warnings_added,
+        'total_warning_points': total_points,
+        'warning_threshold': threshold,
+        'auto_banned': auto_banned,
     })
