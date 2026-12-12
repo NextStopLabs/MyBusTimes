@@ -8,6 +8,7 @@
      Full-bleed app shell. No max-width cap. Theme-aware via the
      site variables, with self-contained fallbacks. */
   :root {
+    --sp-rail: 15rem;
     --sp-danger: #e5484d;
     --sp-warn: #f5a524;
     --sp-ok: #30a46c;
@@ -25,6 +26,12 @@
   }
 
   /* --- shell: staff console owns the whole viewport --- */
+  .sp-shell,
+  .sp-shell *,
+  .sp-shell *::before,
+  .sp-shell *::after {
+    box-sizing: border-box;
+  }
   .sp-shell {
     display: block;
     width: 100%;
@@ -62,7 +69,7 @@
     top: 0;
     left: 0;
     bottom: 0;
-    width: 15rem;
+    width: var(--sp-rail);
     z-index: 60;
     border-right: 1px solid var(--sp-border);
     background: var(--sp-surface);
@@ -132,7 +139,7 @@
     min-width: 0;
     min-height: 100vh;
     min-height: 100dvh;
-    margin-left: 15rem;
+    margin-left: var(--sp-rail);
     padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 3rem;
   }
   .sp-topbar {
