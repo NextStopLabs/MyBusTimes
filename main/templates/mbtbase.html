@@ -158,7 +158,7 @@
     <div class="site-header">
       <a href="/"><img id="logo" src="{{ menuLogo }}" height="45px" style="max-width: 155px;" alt="My Bus Times Logo" fetchpriority="high"
           decoding="async"></a>
-      <button id="menu-toggle" aria-label="Open menu" aria-expanded="false"><img id="menu" src="{{ burgerMenuLogo }}" height="35px" alt="Burger Menu Icon"><span id="menu-notif-badge" {% if not ticket_unread_notifications %}hidden{% endif %}>{% if ticket_unread_notifications %}{{ ticket_unread_notifications }}{% endif %}</span></button>
+      <button id="menu-toggle" aria-label="Open menu" aria-expanded="false"><img id="menu" src="{{ burgerMenuLogo }}" height="35px" alt="Burger Menu Icon">{% if user.is_authenticated %}<span id="menu-notif-badge" {% if not ticket_unread_notifications %}hidden{% endif %}>{% if ticket_unread_notifications %}{{ ticket_unread_notifications }}{% endif %}</span>{% endif %}</button>
       <form action="/search">
         <input type="search" name="q" id="q" placeholder="Search" style="text-wrap: nowrap;">
         <input type="submit" value="Search">
@@ -194,7 +194,7 @@
 
           <li><a href="/forum/">Forum</a></li>
           <li><a href="/wiki/">Wiki</a></li>
-          <li><a href="/tickets/">Tickets<span class="nav-badge" id="tickets-nav-badge" {% if not ticket_unread_notifications %}hidden{% endif %}>{% if ticket_unread_notifications %}{{ ticket_unread_notifications }}{% endif %}</span></a></li>
+          <li><a href="/tickets/">Tickets{% if user.is_authenticated %}<span class="nav-badge" id="tickets-nav-badge" {% if not ticket_unread_notifications %}hidden{% endif %}>{% if ticket_unread_notifications %}{{ ticket_unread_notifications }}{% endif %}</span>{% endif %}</a></li>
           <li><a id="tracking-profile" href="/map/">Map</a></li>
           {% if ads_enabled == False %}
           <li><a href="/account/subscribe">Subscribe</a></li>

@@ -600,8 +600,11 @@ def notification_mark_read(request):
     return redirect(redirect_to)
 
 
-@login_required
 def notification_unread_count(request):
+    # No @login_required: a redirect to /account/login/ from this background
+    # poll resets the 2FA login wizard mid-login ("Captcha validation failed").
+    if not request.user.is_authenticated:
+        return JsonResponse({"unread": 0})
     count = Notification.objects.filter(user=request.user, is_read=False).count()
     return JsonResponse({"unread": count})
 
