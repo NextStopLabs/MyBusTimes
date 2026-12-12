@@ -24,23 +24,49 @@
     --sp-radius: 10px;
   }
 
-  /* --- shell --- */
+  /* --- shell: staff console owns the whole viewport --- */
   .sp-shell {
-    display: grid;
-    grid-template-columns: 15rem minmax(0, 1fr);
-    min-height: 70vh;
+    display: block;
     width: 100%;
+    min-height: 100vh;
+    min-height: 100dvh;
     color: var(--sp-ink);
+    background: var(--sp-bg);
+  }
+  /* Hide site chrome on staff pages: header, footer, banners, ads,
+     breadcrumbs. The console has its own nav + a "View site" link. */
+  body > header,
+  body > footer,
+  #service-updates-banner,
+  #dismiss-btn,
+  #spacer,
+  main .breadcrumb,
+  main .top-ad-container,
+  main .ad-box {
+    display: none !important;
+  }
+  main {
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  main .content {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+    min-height: 0 !important;
   }
   .sp-side {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 15rem;
+    z-index: 60;
     border-right: 1px solid var(--sp-border);
     background: var(--sp-surface);
     padding: 1rem 0.75rem;
-    position: sticky;
-    top: 0;
-    align-self: start;
-    max-height: 100vh;
-    max-height: 100dvh;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -104,6 +130,9 @@
   }
   .sp-main {
     min-width: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    margin-left: 15rem;
     padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 3rem;
   }
   .sp-topbar {
@@ -541,24 +570,31 @@
 
   @media (max-width: 60rem) {
     .sp-shell {
-      grid-template-columns: 1fr;
+      display: block;
     }
     .sp-side {
-      position: sticky;
+      position: fixed;
       top: 0;
-      z-index: 50;
-      max-height: none;
+      left: 0;
+      right: 0;
+      bottom: auto;
+      width: auto;
+      height: 3.25rem;
+      flex-direction: row;
+      align-items: center;
+      gap: 0.75rem;
       border-right: 0;
       border-bottom: 1px solid var(--sp-border);
-      padding: 0.5rem 0.75rem;
+      padding: 0 0.75rem;
+      overflow: visible;
     }
     .sp-brand {
-      padding: 0 0 0.25rem;
-      font-size: 0.95rem;
+      padding: 0;
+      font-size: 0.9rem;
+      white-space: nowrap;
     }
     .sp-brand small {
-      display: inline;
-      margin-left: 0.4rem;
+      display: none;
     }
     .sp-nav-section {
       display: none;
@@ -567,9 +603,9 @@
       display: flex;
       flex-direction: row;
       flex-wrap: nowrap;
+      flex: 1;
       overflow-x: auto;
       gap: 0.25rem;
-      padding-bottom: 0.25rem;
     }
     .sp-nav a {
       white-space: nowrap;
@@ -578,6 +614,10 @@
     }
     .sp-side-foot {
       display: none;
+    }
+    .sp-main {
+      margin-left: 0;
+      padding-top: 4.25rem;
     }
   }
 </style>
