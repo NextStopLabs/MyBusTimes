@@ -30,7 +30,7 @@ class bannedWord(models.Model):
     warning_points = models.PositiveIntegerField(
         default=1,
         blank=True,
-        help_text='Warning points added per hit. Reaching the site threshold auto-bans.',
+        help_text='Warning points added per hit. Reaching the site threshold auto-bans. Set to 0 to block/remove the word with no warning and no points.',
     )
     # How long the auto-ban lasts when this word triggers it.
     # Blank/None = permanent (uses MODERATION_AUTO_BAN_DAYS if set).

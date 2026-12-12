@@ -143,6 +143,12 @@ def check_string_view(request):
             'valid_scopes': ['all', *bannedWord.SCOPE_FIELD_MAP.keys()],
         }, status=400)
 
+    # Live typing checks (word.html) send dry_run=1: detect + strip only,
+    # no warnings. Submit handlers call record_word_hit server-side instead,
+    # so bypassing JS can't dodge the warning - and typing can't stack
+    # multiple warnings before submitting.
+    dry_run = (request.POST.get('dry_run') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
     words = [w for w in re.split(r'\s+', query) if w]
 
     # Load word rules once (single cached lookup) + cached whitelist.
@@ -174,6 +180,7 @@ def check_string_view(request):
     # Reaching the threshold auto-bans (e.g. a word worth `threshold`
     # points bans on the first hit - the old "insta-ban" behaviour).
     warnings_added = 0
+    would_add = 0
     total_points = None
     auto_banned = False
     insta_banned = False
@@ -185,17 +192,27 @@ def check_string_view(request):
     )
 
     if banned_hits and authenticated:
-        total_points = mod.active_warning_points(request.user)
-        for word_text, points, ban_days in banned_hits:
-            _warning, triggered = mod.record_word_hit(
-                request.user, word_text, scope=scope, request=request,
-                matched_text=query[:255],
-            )
-            warnings_added += points
-            if triggered is not None:
-                auto_banned = True
-        total_points = mod.active_warning_points(request.user)
-        insta_banned = auto_banned
+        if dry_run:
+            # Detect-only: report what *would* be added without creating
+            # warnings. 0-point (block-only) words contribute 0.
+            total_points = mod.active_warning_points(request.user)
+            warnings_added = 0
+            would_add = sum(p for _, p, _ in banned_hits)
+        else:
+            total_points = mod.active_warning_points(request.user)
+            for word_text, points, ban_days in banned_hits:
+                _warning, triggered = mod.record_word_hit(
+                    request.user, word_text, scope=scope, request=request,
+                    matched_text=query[:255],
+                )
+                # record_word_hit returns (None, None) for 0-point block-only
+                # words - only count points when a warning was actually made.
+                if _warning is not None:
+                    warnings_added += points
+                if triggered is not None:
+                    auto_banned = True
+            total_points = mod.active_warning_points(request.user)
+            insta_banned = auto_banned
         if auto_banned:
             send_to_discord_embed(
                 discord_id,
@@ -219,6 +236,8 @@ def check_string_view(request):
         'results': results,
         'insta_banned': insta_banned,
         'warnings_added': warnings_added,
+        'would_add_points': (would_add if dry_run else warnings_added) if banned_hits and authenticated else 0,
+        'dry_run': dry_run,
         'total_warning_points': total_points,
         'warning_threshold': threshold,
         'auto_banned': auto_banned,

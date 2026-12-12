@@ -1413,6 +1413,14 @@ def account_settings(request):
 
         blocked_words = username_banned_words(username)
         if blocked_words:
+            # Submit-time enforcement: warn (unless 0-point block-only) so
+            # bypassing the live JS check can't dodge the warning.
+            try:
+                from words.utils import enforce_banned_words
+                from words.models import bannedWord as _bw
+                enforce_banned_words(user, username, _bw.USERNAME_SCOPE, request=request)
+            except Exception:
+                pass
             messages.error(request, username_banned_message(blocked_words))
             return redirect('account_settings')
 

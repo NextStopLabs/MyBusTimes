@@ -87,6 +87,9 @@
 </div>
 
 <div class="results">
+    {% if blocked_words %}
+    <p style="border:1px solid red;padding:.5rem;">Search blocked: it contains a banned word ({{ blocked_words|join:", " }}). The word has been logged{% if request.user.is_authenticated %} as a warning unless it is a 0-point block-only word{% endif %}.</p>
+    {% endif %}
     {% if error %}
     <p>{{ error }}</p>
     {% endif %}

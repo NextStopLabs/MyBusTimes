@@ -848,6 +848,41 @@ def search(request):
     if not query:
         return render(request, 'search.html', {'results': [], 'query': query})
 
+    # Submit-time enforcement: banned search words block the search and warn
+    # (unless 0-point block-only), so bypassing the live JS check can't dodge
+    # it. Anonymous severe hits still IP-ban, matching check-string behaviour.
+    try:
+        from words.utils import banned_words_in_text, enforce_banned_words
+        from words.models import bannedWord as _bw
+        from moderation import services as _mod
+        _blocked = banned_words_in_text(query, _bw.SEARCH_SCOPE)
+    except Exception:
+        _blocked = []
+    if _blocked:
+        try:
+            _user = request.user if getattr(request, 'user', None) and request.user.is_authenticated else None
+            if _user is not None:
+                enforce_banned_words(_user, query, _bw.SEARCH_SCOPE, request=request)
+            else:
+                _rules = _mod.get_word_rules()
+                _threshold = _mod.warning_threshold()
+                for _w in sorted(set(_blocked)):
+                    _pts = (_rules.get((_w or '').lower()) or {}).get('points', 0) or 0
+                    if _pts >= _threshold:
+                        try:
+                            from words.views import ban_ip as _ban_ip
+                            _ban_ip(request, query)
+                        except Exception:
+                            pass
+                        break
+        except Exception:
+            pass
+        return render(request, 'search.html', {
+            'results': [], 'query': query,
+            'operators': [], 'vehicles': [], 'routes': [], 'users': [],
+            'blocked_words': sorted(set(_blocked)),
+        })
+
     # Search for operators and vehicles
     operators = list(MBTOperator.objects.filter(
         Q(operator_name__icontains=query) | Q(operator_code__icontains=query) | Q(operator_slug__icontains=query)

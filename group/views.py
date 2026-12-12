@@ -48,6 +48,12 @@ def create_group(request):
 
         blocked_words = group_name_banned_words(group_name)
         if blocked_words:
+            try:
+                from words.utils import enforce_banned_words
+                from words.models import bannedWord as _bw
+                enforce_banned_words(request.user, group_name, _bw.GROUP_NAME_SCOPE, request=request)
+            except Exception:
+                pass
             messages.error(request, group_name_banned_message(blocked_words))
             return redirect('/group/create/')
 
@@ -585,6 +591,12 @@ def group_edit(request, group_name):
 
         blocked_words = group_name_banned_words(new_group_name)
         if blocked_words:
+            try:
+                from words.utils import enforce_banned_words
+                from words.models import bannedWord as _bw
+                enforce_banned_words(request.user, new_group_name, _bw.GROUP_NAME_SCOPE, request=request)
+            except Exception:
+                pass
             messages.error(request, group_name_banned_message(blocked_words))
             return redirect(f'/group/{group_instance.group_name}/edit/')
 

@@ -208,6 +208,7 @@
       try {
         const formData = new URLSearchParams();
         formData.append('query', value);
+        formData.append('dry_run', '1');
 
         const response = await fetch(apiUrl, {
           method: 'POST',

@@ -7535,6 +7535,12 @@ def operator_edit(request, operator_slug):
 
         blocked_words = operator_name_banned_words(new_operator_name)
         if blocked_words:
+            try:
+                from words.utils import enforce_banned_words
+                from words.models import bannedWord as _bw
+                enforce_banned_words(request.user, new_operator_name, _bw.OPERATOR_NAME_SCOPE, request=request)
+            except Exception:
+                pass
             messages.error(request, operator_name_banned_message(blocked_words))
             return redirect(f'/operator/{operator_slug}/edit/')
 
@@ -9655,6 +9661,14 @@ def create_operator(request):
 
         blocked_words = operator_name_banned_words(operator_name)
         if blocked_words:
+            # Submit-time enforcement: warn (unless 0-point block-only) so
+            # bypassing the live JS check can't dodge the warning.
+            try:
+                from words.utils import enforce_banned_words
+                from words.models import bannedWord as _bw
+                enforce_banned_words(request.user, operator_name, _bw.OPERATOR_NAME_SCOPE, request=request)
+            except Exception:
+                pass
             return render(request, 'create_operator.html', {
                 'error': 'operator_name_banned',
                 'operatorName': operator_name,

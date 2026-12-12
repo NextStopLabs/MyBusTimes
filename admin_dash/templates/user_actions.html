@@ -497,13 +497,14 @@
             <span class="sp-grow"><a href="/admin/user/{{ entry.other.id }}/actions/">{{ entry.other.username }}</a> <span class="sp-badge">{{ entry.link.link_type }}</span>{% if entry.link.detail %}<span class="sp-sub">{{ entry.link.detail }}</span>{% endif %}{% if entry.link.dismissed %} <span class="sp-badge">dismissed</span>{% endif %}</span>
             <span class="sp-list-actions">
               {% if entry.link.link_type == 'ip' and not entry.link.dismissed and can_manage_shared_ip and can_view_ip %}
-              <form method="post" class="sp-form-inline" title="Flag this IP as shared/mobile so it stops creating alt links">
+              <form method="post" class="sp-form-inline" title="Flag this shared IP as shared/mobile so it stops creating alt links">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="flag_ip_shared" />
                 <input type="hidden" name="next_tab" value="alts" />
-                <input type="hidden" name="ip_address" value="{% if entry.other.last_ip %}{{ entry.other.last_ip }}{% else %}{{ target.last_ip }}{% endif %}" />
+                <input type="hidden" name="link_id" value="{{ entry.link.id }}" />
+                <input type="hidden" name="ip_address" value="{% if entry.shared_ips %}{{ entry.shared_ips|join:' ' }}{% elif entry.other.last_ip %}{{ entry.other.last_ip }}{% else %}{{ target.last_ip }}{% endif %}" />
                 <input type="hidden" name="kind" value="mobile" />
-                <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Flag this IP as shared/mobile? Future alt scans will ignore it and open links will be dismissed.')">Flag IP as shared</button>
+                <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Flag this shared IP as shared/mobile? Future alt scans will ignore it and open links will be dismissed.')">Flag IP as shared</button>
               </form>
               {% endif %}
               {% if not entry.link.dismissed %}

@@ -1141,18 +1141,48 @@ def user_actions_view(request, user_id):
                 return redirect('/admin/permission-denied/')
             try:
                 from moderation import services as _mod
-                ip_value = (request.POST.get('ip_address') or '').strip() or getattr(target, 'last_ip', None)
                 kind = (request.POST.get('kind') or 'mobile').strip() or 'mobile'
                 note = (request.POST.get('note') or '').strip()
-                if ip_value:
-                    obj, created = _mod.mark_shared_ip(ip_value, kind=kind, note=note, actor=request.user)
-                    if obj:
-                        if created:
-                            messages.success(request, f"{obj.ip_address} flagged as shared ({obj.get_kind_display()}) - future alt scans will ignore it, and old links were dismissed.")
+                # Prefer the shared IP(s) from the alt link itself, not either
+                # user's current last_ip. The link detail/evidence holds the
+                # actual common IP (e.g. "Shared IP(s): 162.158.33.192").
+                ip_values = []
+                link_id = (request.POST.get('link_id') or '').strip()
+                if link_id:
+                    try:
+                        from moderation.models import AltLink
+                        _link = AltLink.objects.filter(pk=link_id).first()
+                        if _link is not None and _link.link_type == 'ip':
+                            try:
+                                ip_values = _mod.alt_link_ips(_link)
+                            except Exception:
+                                ip_values = []
+                    except Exception:
+                        ip_values = []
+                if not ip_values:
+                    posted = (request.POST.get('ip_address') or '').strip()
+                    if posted:
+                        # May be a comma/space-separated list from older forms.
+                        ip_values = [p.strip() for p in posted.replace(',', ' ').split() if p.strip()]
+                if not ip_values:
+                    fallback = getattr(target, 'last_ip', None)
+                    if fallback:
+                        ip_values = [str(fallback).strip()]
+                if ip_values:
+                    flagged, failed = [], []
+                    for ip_value in ip_values:
+                        obj, created = _mod.mark_shared_ip(ip_value, kind=kind, note=note, actor=request.user)
+                        if obj:
+                            flagged.append(f"{obj.ip_address} ({obj.get_kind_display()})" if created else str(obj.ip_address))
                         else:
-                            messages.success(request, f"{obj.ip_address} already flagged as shared - old links dismissed.")
-                    else:
-                        messages.error(request, "Could not flag that IP (invalid address?).")
+                            failed.append(ip_value)
+                    if flagged:
+                        if len(flagged) == 1:
+                            messages.success(request, f"{flagged[0]} flagged as shared - future alt scans will ignore it, and old links were dismissed.")
+                        else:
+                            messages.success(request, f"{', '.join(flagged)} flagged as shared - future alt scans will ignore them, and old links were dismissed.")
+                    if failed:
+                        messages.error(request, f"Could not flag: {', '.join(failed)} (invalid address?).")
                 else:
                     messages.error(request, "No IP address to flag.")
             except Exception:

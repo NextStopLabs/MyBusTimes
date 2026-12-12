@@ -21,6 +21,13 @@ class BannedWordAdminForm(forms.ModelForm):
         self.fields['ban_all'].initial = all(
             self.initial.get(field, self.instance.pk is None) for field in scope_fields
         )
+        # 0 = block/remove with no warning and no points. Empty = default 1.
+        if 'warning_points' in self.fields:
+            self.fields['warning_points'].min_value = 0
+            self.fields['warning_points'].help_text = (
+                'Warning points added per hit. Reaching the site threshold auto-bans. '
+                'Set to 0 to block/remove the word with no warning and no points.'
+            )
 
     def save(self, commit=True):
         instance = super().save(commit=False)

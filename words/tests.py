@@ -95,3 +95,58 @@ class BannedWordScopeTests(TestCase):
             banned_words_in_text('allowedword Buses', bannedWord.OPERATOR_NAME_SCOPE),
             [],
         )
+
+    def test_zero_points_is_block_only_no_warning(self):
+        from django.contrib.auth import get_user_model
+        from moderation import services as mod
+        User = get_user_model()
+        user = User.objects.create_user(username='blockonly1', email='b1@example.com', password='x')
+        bannedWord.objects.create(word='blockme', warning_points=0, ban_search=True)
+        rules = mod.get_word_rules()
+        self.assertEqual(rules['blockme']['points'], 0)
+        warning, triggered = mod.record_word_hit(user, 'blockme', scope='search', request=None, matched_text='blockme')
+        self.assertIsNone(warning)
+        self.assertIsNone(triggered)
+        self.assertEqual(mod.active_warning_points(user), 0)
+
+    def test_normal_points_still_warn(self):
+        from django.contrib.auth import get_user_model
+        from moderation import services as mod
+        User = get_user_model()
+        user = User.objects.create_user(username='warn1', email='w1@example.com', password='x')
+        bannedWord.objects.create(word='badword1', warning_points=1, ban_search=True)
+        warning, _ = mod.record_word_hit(user, 'badword1', scope='search', request=None, matched_text='badword1')
+        self.assertIsNotNone(warning)
+        self.assertEqual(mod.active_warning_points(user), 1)
+
+    def test_dry_run_creates_no_warning(self):
+        from django.contrib.auth import get_user_model
+        from moderation import services as mod
+        User = get_user_model()
+        user = User.objects.create_user(username='dryrun1', email='d1@example.com', password='x')
+        bannedWord.objects.create(word='drybad', warning_points=2, ban_search=True)
+        data = {'query': 'drybad hello', 'scope': 'search', 'dry_run': '1'}
+        request = self.factory.post('/api/check-string/', data)
+        request.user = user
+        response = check_string_view(request)
+        payload = json.loads(response.content)
+        self.assertTrue(payload['dry_run'])
+        self.assertEqual(payload['warnings_added'], 0)
+        self.assertEqual(mod.active_warning_points(user), 0)
+
+    def test_enforce_warns_on_submit_but_not_for_zero_points(self):
+        from django.contrib.auth import get_user_model
+        from moderation import services as mod
+        from words.utils import enforce_banned_words
+        User = get_user_model()
+        user = User.objects.create_user(username='enforce1', email='e1@example.com', password='x')
+        bannedWord.objects.create(word='blockme2', warning_points=0, ban_search=True)
+        bannedWord.objects.create(word='badword2', warning_points=1, ban_search=True)
+        blocked, added, _ = enforce_banned_words(user, 'hello blockme2', 'search', request=None)
+        self.assertEqual(blocked, ['blockme2'])
+        self.assertEqual(added, 0)
+        self.assertEqual(mod.active_warning_points(user), 0)
+        blocked, added, _ = enforce_banned_words(user, 'hello badword2', 'search', request=None)
+        self.assertEqual(blocked, ['badword2'])
+        self.assertEqual(added, 1)
+        self.assertEqual(mod.active_warning_points(user), 1)

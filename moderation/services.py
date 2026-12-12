@@ -1116,9 +1116,14 @@ def get_word_rules():
                 scopes.add('group_name')
             if row.get('ban_username'):
                 scopes.add('username')
+            # NB: warning_points=0 means block-only (no warning, no points).
+            # It must survive the cache - explicit None check, not `or`.
+            _pts = row.get('warning_points')
+            if _pts is None:
+                _pts = default_word_points()
             rules[(row['word'] or '').lower()] = {
                 'scopes': scopes,
-                'points': row.get('warning_points') or default_word_points(),
+                'points': int(_pts),
                 'ban_days': row.get('ban_duration_days'),
             }
     except Exception:
@@ -1142,25 +1147,40 @@ def record_word_hit(user, word_text, scope='search', request=None, matched_text=
 
     Creates a Warning worth the word's points and auto-bans on threshold.
     Returns ``(warning, triggered_ban)``; ``(None, None)`` if the word
-    carries no points (block only).
+    carries no points (block only - 0 points means remove with no warning).
     """
     rules = get_word_rules()
     rule = rules.get((word_text or '').lower())
-    points = (rule or {}).get('points') or default_word_points()
+    if rule is not None and 'points' in rule:
+        points = rule['points']
+    else:
+        points = default_word_points()
     ban_days = (rule or {}).get('ban_days')
     word_obj = None
     try:
         from words.models import bannedWord
         word_obj = bannedWord.objects.filter(word__iexact=word_text).first()
-        if word_obj and not getattr(word_obj, 'warning_points', None):
-            points = default_word_points()
-        elif word_obj:
-            points = getattr(word_obj, 'warning_points') or points
+        if word_obj is not None:
+            _wp = getattr(word_obj, 'warning_points', None)
+            # Explicit None check: 0 is valid (block-only), None falls back.
+            points = int(_wp) if _wp is not None else points
             ban_days = getattr(word_obj, 'ban_duration_days', ban_days)
     except Exception:
         pass
-    reason = f'Used banned word "{word_text}"'
+    try:
+        points = int(points)
+    except (TypeError, ValueError):
+        points = default_word_points()
     ip = get_storage_ip(request) if request is not None else None
+    if points <= 0:
+        # Block-only word: strip/remove client-side, audit-log the hit,
+        # but create no Warning and never auto-ban.
+        log_event(subject=user, actor=None, action='word_hit',
+                  details=f'{scope}: {word_text} (blocked, 0 points)',
+                  warning=None, ip=ip,
+                  meta={'scope': scope, 'points': 0})
+        return None, None
+    reason = f'Used banned word "{word_text}"'
     warning, triggered = add_warning(
         user, points=points, reason=reason, word=word_obj,
         matched_text=matched_text or word_text, actor=None, ip=ip,
@@ -1168,7 +1188,7 @@ def record_word_hit(user, word_text, scope='search', request=None, matched_text=
     )
     log_event(subject=user, actor=None, action='word_hit',
               details=f'{scope}: {word_text}', warning=warning, ip=ip,
-              meta={'scope': scope})
+              meta={'scope': scope, 'points': int(points)})
     return warning, triggered
 
 
@@ -1825,6 +1845,43 @@ def user_active_bans(user):
     )
 
 
+def alt_link_ips(link):
+    """Return the shared IP(s) that caused an ``ip`` AltLink.
+
+    Prefers ``evidence['ips']`` (written by :func:`find_alts`), falling
+    back to IP-looking tokens in ``detail`` (e.g.
+    ``"Shared IP(s): 162.158.33.192"``). Always returns a deduped list
+    of stripped strings, possibly empty.
+    """
+    ips = []
+    try:
+        ev = getattr(link, 'evidence', None) or {}
+        if isinstance(ev, dict):
+            for v in (ev.get('ips') or []):
+                text = str(v or '').strip()
+                if text and text not in ips:
+                    ips.append(text)
+    except Exception:
+        pass
+    if not ips:
+        try:
+            detail = getattr(link, 'detail', None) or ''
+            # IPv4 + IPv6 tokens; validated loosely here, strictly on flag.
+            for tok in re.findall(r'[0-9a-fA-F:.]{3,45}', detail):
+                tok = tok.strip('.,;:()[]\'"')
+                if not tok or tok in ips:
+                    continue
+                try:
+                    import ipaddress as _ipmod
+                    _ipmod.ip_address(tok)
+                except Exception:
+                    continue
+                ips.append(tok)
+        except Exception:
+            pass
+    return ips
+
+
 def user_alt_links(user, limit=20):
     from .models import AltLink
     from django.db.models import Q
@@ -1833,7 +1890,26 @@ def user_alt_links(user, limit=20):
             'user', 'linked_user')[:limit]
     )
     out = []
+    try:
+        shared_map = get_shared_ip_map()
+    except Exception:
+        shared_map = {}
     for link in links:
         other = link.linked_user if link.user_id == user.pk else link.user
-        out.append({'link': link, 'other': other})
+        try:
+            shared_ips = alt_link_ips(link) if link.link_type == 'ip' else []
+        except Exception:
+            shared_ips = []
+        # Once an IP is flagged as shared, its (dismissed) links are false
+        # positives - hide them so rescans don't keep showing e.g.
+        # 162.158.33.192 rows. Open links for flagged IPs shouldn't exist
+        # (find_alts filters them, mark_shared_ip dismisses them), but
+        # skip those too if they slip through.
+        if link.link_type == 'ip' and shared_ips and shared_map:
+            try:
+                if all(ip in shared_map for ip in shared_ips):
+                    continue
+            except Exception:
+                pass
+        out.append({'link': link, 'other': other, 'shared_ips': shared_ips})
     return out
