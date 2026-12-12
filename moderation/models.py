@@ -110,9 +110,13 @@ class Warning(models.Model):
     points = models.PositiveIntegerField(default=1)
     reason = models.TextField(blank=True, null=True)
     # Which banned word triggered this (if any).
+    # db_constraint=False: prod words_bannedword tables predate Django
+    # constraints (no unique/PK matching), so a DB-level FK fails with
+    # "there is no unique constraint matching given keys". ORM joins
+    # still work; integrity is enforced in code (SET_NULL on delete).
     word = models.ForeignKey(
         'words.bannedWord', on_delete=models.SET_NULL, null=True, blank=True,
-        related_name='moderation_warnings',
+        related_name='moderation_warnings', db_constraint=False,
     )
     matched_text = models.CharField(max_length=255, blank=True, null=True)
     created_by = models.ForeignKey(

@@ -55,7 +55,7 @@ class Migration(migrations.Migration):
                 ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='moderation_warnings_created', to=settings.AUTH_USER_MODEL)),
                 ('triggered_ban', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='triggering_warnings', to='moderation.ban')),
                 ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='moderation_warnings', to=settings.AUTH_USER_MODEL)),
-                ('word', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='moderation_warnings', to='words.bannedword')),
+                ('word', models.ForeignKey(blank=True, db_constraint=False, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='moderation_warnings', to='words.bannedword')),
             ],
             options={
                 'ordering': ['-created_at'],
