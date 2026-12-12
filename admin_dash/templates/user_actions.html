@@ -20,14 +20,14 @@
   </div>
 </div>
 
-<div class="sp-stat-grid">
-  <div class="sp-stat"><b>{{ target.email|default:"—" }}</b><span>email · #{{ target.id }}</span></div>
-  <div class="sp-stat"><b>{{ target.join_date|date:"Y-m-d" }}</b><span>joined</span></div>
-  <div class="sp-stat"><b>{% if target.last_active %}{{ target.last_active|timesince }} ago{% else %}—{% endif %}</b><span>last active</span></div>
-  <div class="sp-stat"><b>{% if masked_last_ip %}{{ masked_last_ip }}{% elif target.last_ip %}{{ target.last_ip }}{% else %}—{% endif %}</b><span>last IP</span></div>
-  <div class="sp-stat"><b>{% if target.mbt_team %}{{ target.mbt_team.name }}{% else %}—{% endif %}</b><span>team{% if target.is_staff %} · staff{% endif %}{% if target.is_superuser %} · superuser{% endif %}</span></div>
-  <div class="sp-stat"><b>{% if stripe_sub %}{{ stripe_sub.subscription_id|truncatechars:18 }}{% else %}—{% endif %}</b><span>subscription</span></div>
-</div>
+<ul class="sp-facts">
+  <li><span class="k">Email</span><span class="v">{{ target.email|default:"—" }} · #{{ target.id }}</span></li>
+  <li><span class="k">Joined</span><span class="v">{{ target.join_date|date:"Y-m-d" }}</span></li>
+  <li><span class="k">Active</span><span class="v">{% if target.last_active %}{{ target.last_active|timesince }} ago{% else %}—{% endif %}</span></li>
+  <li><span class="k">Last IP</span><span class="v">{% if masked_last_ip %}{{ masked_last_ip }}{% elif target.last_ip %}{{ target.last_ip }}{% else %}—{% endif %}</span></li>
+  <li><span class="k">Team</span><span class="v">{% if target.mbt_team %}{{ target.mbt_team.name }}{% else %}—{% endif %}{% if target.is_staff %} · staff{% endif %}{% if target.is_superuser %} · superuser{% endif %}</span></li>
+  <li><span class="k">Sub</span><span class="v">{% if stripe_sub %}{{ stripe_sub.subscription_id|truncatechars:18 }}{% else %}—{% endif %}</span></li>
+</ul>
 
 {% if target.banned %}
 <div class="sp-alert sp-alert-danger">{{ target.banned_reason|default:"Banned" }}{% if target.banned_date %}{% if target.banned_date|date:"Y" == "9999" %} · permanent{% else %} · until {{ target.banned_date|date:"Y-m-d H:i" }}{% endif %}{% else %} · permanent{% endif %}</div>
@@ -190,9 +190,9 @@
     <form method="post">
       {% csrf_token %}
       <input type="hidden" name="action" value="update_feature_bans" />
-      <div style="columns:2;gap:1rem;">
+      <div class="sp-checks sp-checks-3">
         {% for ban_type in ban_type_options %}
-        <label style="display:block;break-inside:avoid;margin-bottom:.25rem;"><input type="checkbox" class="sp-check" name="banned_from" value="{{ ban_type.id }}" {% if ban_type.active %}checked{% endif %}> {{ ban_type.label }}</label>
+        <label><input type="checkbox" class="sp-check" name="banned_from" value="{{ ban_type.id }}" {% if ban_type.active %}checked{% endif %}> {{ ban_type.label }}</label>
         {% endfor %}
       </div>
       <p><button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Update feature bans?')">Update feature bans</button></p>
