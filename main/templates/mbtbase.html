@@ -148,6 +148,7 @@
 
           <li><a href="/forum/">Forum</a></li>
           <li><a href="/wiki/">Wiki</a></li>
+          <li><a href="/tickets/">Tickets{% if ticket_unread_notifications %} ({{ ticket_unread_notifications }}){% endif %}</a></li>
           <li><a id="tracking-profile" href="/map/">Map</a></li>
           {% if ads_enabled == False %}
           <li><a href="/account/subscribe">Subscribe</a></li>

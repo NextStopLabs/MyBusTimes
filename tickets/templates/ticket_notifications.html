@@ -1,0 +1,52 @@
+{% extends "mbtbase.html" %}
+{% load static %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/narrow.css' %}">
+{% endblock %}
+
+{% block title %}Ticket Notifications{% endblock %}
+
+{% block content %}
+<h1>Ticket Notifications</h1>
+<p><a href="{% url 'ticket_home' %}">&larr; Back to tickets</a></p>
+
+{% if unread_count %}
+<form method="post" action="{% url 'ticket_notification_read' %}">
+  {% csrf_token %}
+  <button class="btn" type="submit">Mark all as read</button>
+</form>
+<br>
+{% endif %}
+
+<ul>
+  {% for notification in notifications %}
+  <li class="ticket-card" {% if not notification.is_read %}style="border-width: 2px;"{% endif %}>
+    <div class="ticket-info">
+      <div class="ticket-name">
+        {% if not notification.is_read %}<strong>[New]</strong> {% endif %}
+        {% if notification.url %}
+        <a href="{{ notification.url }}">{{ notification.message }}</a>
+        {% else %}
+        {{ notification.message }}
+        {% endif %}
+      </div>
+      <div class="ticket-meta">
+        {{ notification.created_at|date:"j M Y, H:i" }}
+      </div>
+      {% if not notification.is_read %}
+      <form method="post" action="{% url 'ticket_notification_read' %}" style="margin-top: 0.5rem;">
+        {% csrf_token %}
+        <input type="hidden" name="notification_id" value="{{ notification.id }}">
+        <input type="hidden" name="next" value="{% url 'ticket_notifications' %}">
+        <button class="btn" type="submit">Mark as read</button>
+      </form>
+      {% endif %}
+    </div>
+  </li>
+  <br>
+  {% empty %}
+  <li>No notifications yet. When a staff member replies to your ticket, you'll see it here.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

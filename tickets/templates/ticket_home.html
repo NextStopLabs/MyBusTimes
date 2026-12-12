@@ -79,6 +79,25 @@
 {% block content %}
 <h1>Tickets</h1>
 
+<p>
+  <a href="{% url 'ticket_notifications' %}">Notifications{% if ticket_unread_notifications %} ({{ ticket_unread_notifications }} unread){% endif %}</a>
+</p>
+
+{% if unread_notifications %}
+<div class="alert alert-info" role="alert">
+  <strong>You have {{ unread_notifications|length }} unread ticket repl{% if unread_notifications|length == 1 %}y{% else %}ies{% endif %}:</strong>
+  <ul>
+    {% for notification in unread_notifications %}
+    <li>
+      {% if notification.url %}<a href="{{ notification.url }}">{{ notification.message }}</a>{% else %}{{ notification.message }}{% endif %}
+      <small>({{ notification.created_at|date:"j M Y, H:i" }})</small>
+    </li>
+    {% endfor %}
+  </ul>
+  <p><a href="{% url 'ticket_notifications' %}">View all notifications</a></p>
+</div>
+{% endif %}
+
 <button onclick="window.location.href='{% url 'create_ticket' %}'">Create New Ticket</button>
 
 <h2>My Tickets</h2>
