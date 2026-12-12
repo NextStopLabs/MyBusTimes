@@ -39,8 +39,8 @@
     position: sticky;
     top: 0;
     align-self: start;
-    height: 100vh;
-    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -91,7 +91,7 @@
     font-weight: 700;
   }
   .sp-side-foot {
-    margin-top: auto;
+    margin-top: 1rem;
     padding: 0.75rem 0.5rem 0;
     border-top: 1px solid var(--sp-border);
     font-size: 0.85rem;
@@ -544,17 +544,37 @@
       grid-template-columns: 1fr;
     }
     .sp-side {
-      position: static;
-      height: auto;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      max-height: none;
       border-right: 0;
       border-bottom: 1px solid var(--sp-border);
+      padding: 0.5rem 0.75rem;
+    }
+    .sp-brand {
+      padding: 0 0 0.25rem;
+      font-size: 0.95rem;
+    }
+    .sp-brand small {
+      display: inline;
+      margin-left: 0.4rem;
+    }
+    .sp-nav-section {
+      display: none;
     }
     .sp-nav {
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      gap: 0.25rem;
+      padding-bottom: 0.25rem;
     }
-    .sp-nav-section {
-      width: 100%;
+    .sp-nav a {
+      white-space: nowrap;
+      padding: 0.35rem 0.6rem;
+      font-size: 0.9rem;
     }
     .sp-side-foot {
       display: none;
