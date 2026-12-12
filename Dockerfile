@@ -15,10 +15,14 @@ RUN pip install --no-cache-dir --upgrade "pip>=26.2.0" "setuptools>=84.1.0" "whe
 
 COPY . /app/
 
+COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
+
 ENV PYTHONUNBUFFERED=1
 
 EXPOSE 8000
 
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
 CMD ["gunicorn", "mybustimes.asgi:application", \
     "--workers", "4", \
     "--worker-class", "uvicorn.workers.UvicornWorker", \

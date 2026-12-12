@@ -185,6 +185,10 @@ def get_status(user_id=None, ip=None, fps=None):
 
     Exactly one cache GET. On miss, exactly one indexed ``Ban`` query
     (+ legacy fallback queries only while legacy rows exist).
+
+    Fail-open: if the moderation tables don't exist yet (migrations not
+    applied) or the DB is unreachable, return EMPTY_STATUS instead of
+    raising - moderation must never 500 the site or healthchecks.
     """
     fps = [f for f in (fps or []) if f]
     key = _status_key(user_id, ip, fps)
@@ -194,7 +198,10 @@ def get_status(user_id=None, ip=None, fps=None):
         cached = None
     if isinstance(cached, dict):
         return cached
-    status = _compute_status(user_id, ip, fps)
+    try:
+        status = _compute_status(user_id, ip, fps)
+    except Exception:
+        return dict(EMPTY_STATUS, features=[])
     try:
         cache.set(key, status, STATUS_CACHE_TIMEOUT)
     except Exception:

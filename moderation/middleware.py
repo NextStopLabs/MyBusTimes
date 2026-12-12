@@ -20,7 +20,7 @@ from django.utils.deprecation import MiddlewareMixin
 from . import services
 
 # Never pay even a cache lookup for these.
-SKIP_PREFIXES = ('/static/', '/media/', '/favicon.ico', '/robots.txt', '/ads.txt')
+SKIP_PREFIXES = ('/static/', '/media/', '/favicon.ico', '/robots.txt', '/ads.txt', '/healthz', '/healthz/')
 # Banned users can still reach these (otherwise they can never log out or
 # read how to appeal). All HTTP methods are allowed here.
 ALLOW_WHEN_BANNED_PREFIXES = ('/help/', '/appeal/', '/account/logout/', '/account/login/', '/rules/')
@@ -67,9 +67,17 @@ class ModerationMiddleware(MiddlewareMixin):
         user_id = getattr(user, 'pk', None) if user and getattr(user, 'is_authenticated', False) else None
         is_superuser = bool(user and getattr(user, 'is_superuser', False))
 
-        ip = services.get_storage_ip(request)
-        fps = services.get_device_fps(request)
-        status = services.get_status(user_id=user_id, ip=ip, fps=fps)
+        try:
+            ip = services.get_storage_ip(request)
+            fps = services.get_device_fps(request)
+            status = services.get_status(user_id=user_id, ip=ip, fps=fps)
+        except Exception:
+            # Fail open: moderation must never 500 the site (notably
+            # /healthz during deploys where the moderation tables may not
+            # exist yet because migrations haven't run). Treat as clean.
+            status = dict(services.EMPTY_STATUS)
+            ip = None
+            fps = []
         request.moderation = status
         request.moderation_ip = ip
         # Exposed for templates/JS so every page can render the top banner
