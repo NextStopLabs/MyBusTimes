@@ -290,6 +290,7 @@ TEMPLATES = [
                 #'mybustimes.context_processors.memory_debug',
                 'main.context_processors.theme_settings',
                 'admin_dash.context_processors.staff_perms',
+                'tickets.context_processors.ticket_notifications',
                 'sekizai.context_processors.sekizai',
                 'cms.context_processors.cms_settings',
             ],

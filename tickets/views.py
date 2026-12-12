@@ -4,9 +4,10 @@ from django import forms
 from django.shortcuts import render, get_object_or_404
 from django.utils import timezone
 from django.http import JsonResponse
-from .models import Ticket, TicketMessage, TicketType
+from .models import Ticket, TicketMessage, TicketType, Notification
 from django.db.models import Q
 from django.views.decorators.csrf import csrf_exempt
+from django.urls import reverse
 from main.models import UserKeys, CustomUser
 from main.username_utils import profile_path_for
 from django_ratelimit.decorators import ratelimit
@@ -221,7 +222,11 @@ def ticket_home(request):
         else:
             myteamticketers = Ticket.objects.none()
 
-    return render(request, "ticket_home.html", {"mytickets": mytickets, "myteamticketers": myteamticketers})
+    unread_notifications = (
+        Notification.objects.filter(user=request.user, is_read=False).order_by('-created_at')[:20]
+    )
+
+    return render(request, "ticket_home.html", {"mytickets": mytickets, "myteamticketers": myteamticketers, "unread_notifications": unread_notifications})
 
 @login_required
 def ticket_messages_api(request, ticket_id):
@@ -255,6 +260,13 @@ def ticket_messages_api(request, ticket_id):
                 content=content,
                 files=file  # this saves the file to the model's storage
             )
+            # Notify the ticket owner when staff reply (in-site + email).
+            try:
+                from .notifications import is_staff_reply, notify_staff_reply
+                if is_staff_reply(ticket, sender=request.user):
+                    notify_staff_reply(ticket, sender_display_name=request.user.username, content=content)
+            except Exception:
+                logger.exception("Failed to send staff-reply notification for ticket %s", ticket.id)
 
             file_link = ""
 
@@ -451,6 +463,18 @@ def ticket_messages_api_key_auth(request, ticket_id):
             files=file
         )
 
+        # Notify the ticket owner when staff reply via Discord (in-site + email).
+        try:
+            from .notifications import is_staff_reply, notify_staff_reply
+            if is_staff_reply(ticket, sender=user, sender_username=sender_username):
+                notify_staff_reply(
+                    ticket,
+                    sender_display_name=sender_username or user.username,
+                    content=content,
+                )
+        except Exception:
+            logger.exception("Failed to send staff-reply notification for ticket %s", ticket.id)
+
         return JsonResponse({"status": "ok"})
 
     return JsonResponse({"error": "Invalid method"}, status=405)
@@ -535,7 +559,51 @@ def ticket_detail(request, ticket_id):
     else:
         is_admin = False
 
+    # Mark this ticket's notifications as read for the owner viewing it.
+    try:
+        from .notifications import _ticket_url
+        Notification.objects.filter(
+            user=request.user, is_read=False, url=_ticket_url(ticket.id)
+        ).update(is_read=True)
+    except Exception:
+        logger.exception("Failed to mark ticket notifications as read for ticket %s", ticket.id)
+
     return render(request, "ticket_detail.html", {"ticket": ticket, "is_admin": is_admin, "is_closed": ticket.status == 'closed'})
+
+
+@login_required
+def notification_list(request):
+    if request.user.banned_from.filter(name='tickets').exists():
+        return redirect('ticket_banned')
+    notifications = (
+        Notification.objects.filter(user=request.user).order_by('-created_at')[:100]
+    )
+    unread_count = Notification.objects.filter(user=request.user, is_read=False).count()
+    return render(request, "ticket_notifications.html", {
+        "notifications": notifications,
+        "unread_count": unread_count,
+    })
+
+
+@login_required
+def notification_mark_read(request):
+    if request.user.banned_from.filter(name='tickets').exists():
+        return redirect('ticket_banned')
+    if request.method != "POST":
+        return redirect("ticket_notifications")
+    notification_id = request.POST.get("notification_id")
+    qs = Notification.objects.filter(user=request.user, is_read=False)
+    if notification_id:
+        qs = qs.filter(id=notification_id)
+    qs.update(is_read=True)
+    redirect_to = request.POST.get("next") or reverse("ticket_notifications")
+    return redirect(redirect_to)
+
+
+@login_required
+def notification_unread_count(request):
+    count = Notification.objects.filter(user=request.user, is_read=False).count()
+    return JsonResponse({"unread": count})
 
 def ticket_meta_details(request, ticket_id):
     if request.user.is_authenticated and request.user.banned_from.filter(name='tickets').exists():
