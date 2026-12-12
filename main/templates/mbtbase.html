@@ -30,6 +30,52 @@
       color: var(--text-color);
     }
 
+    #menu-toggle {
+      position: relative;
+    }
+
+    #menu-notif-badge {
+      position: absolute;
+      top: 4px;
+      right: 2px;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 10px;
+      background: var(--background-color);
+      border: 1px solid var(--border-color);
+      color: var(--text-color);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 18px;
+      text-align: center;
+      pointer-events: none;
+    }
+
+    #menu-notif-badge[hidden] {
+      display: none;
+    }
+
+    .nav-badge {
+      display: inline-block;
+      min-width: 20px;
+      padding: 0.25em 0.5em;
+      margin-left: 6px;
+      border-radius: 10px;
+      background: var(--background-color);
+      border: 1px solid var(--border-color);
+      color: var(--text-color);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      line-height: 1.2;
+      text-align: center;
+      vertical-align: middle;
+    }
+
+    .nav-badge[hidden] {
+      display: none;
+    }
+
     main {
       width: calc(100% - 24px);
     }
@@ -112,7 +158,7 @@
     <div class="site-header">
       <a href="/"><img id="logo" src="{{ menuLogo }}" height="45px" style="max-width: 155px;" alt="My Bus Times Logo" fetchpriority="high"
           decoding="async"></a>
-      <button id="menu-toggle"><img id="menu" src="{{ burgerMenuLogo }}" height="35px" alt="Burger Menu Icon"></button>
+      <button id="menu-toggle" aria-label="Open menu" aria-expanded="false"><img id="menu" src="{{ burgerMenuLogo }}" height="35px" alt="Burger Menu Icon"><span id="menu-notif-badge" {% if not ticket_unread_notifications %}hidden{% endif %}>{% if ticket_unread_notifications %}{{ ticket_unread_notifications }}{% endif %}</span></button>
       <form action="/search">
         <input type="search" name="q" id="q" placeholder="Search" style="text-wrap: nowrap;">
         <input type="submit" value="Search">
@@ -148,7 +194,7 @@
 
           <li><a href="/forum/">Forum</a></li>
           <li><a href="/wiki/">Wiki</a></li>
-          <li><a href="/tickets/">Tickets{% if ticket_unread_notifications %} ({{ ticket_unread_notifications }}){% endif %}</a></li>
+          <li><a href="/tickets/">Tickets<span class="nav-badge" id="tickets-nav-badge" {% if not ticket_unread_notifications %}hidden{% endif %}>{% if ticket_unread_notifications %}{{ ticket_unread_notifications }}{% endif %}</span></a></li>
           <li><a id="tracking-profile" href="/map/">Map</a></li>
           {% if ads_enabled == False %}
           <li><a href="/account/subscribe">Subscribe</a></li>

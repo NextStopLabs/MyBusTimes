@@ -8,11 +8,48 @@
         if (!navMenu) return;
         if (navMenu.style.display === 'none' || navMenu.style.display === '') {
           navMenu.style.display = 'block';
+          menuToggle.setAttribute('aria-expanded', 'true');
         } else {
           navMenu.style.display = 'none';
+          menuToggle.setAttribute('aria-expanded', 'false');
         }
       });
     }
+
+    // Ticket notification badges (burger icon + Tickets link) — live count.
+    function setTicketBadges(count) {
+      const n = Number(count) || 0;
+      const menuBadge = document.getElementById('menu-notif-badge');
+      const navBadge = document.getElementById('tickets-nav-badge');
+      [menuBadge, navBadge].forEach(function (badge) {
+        if (!badge) return;
+        if (n > 0) {
+          badge.textContent = n > 99 ? '99+' : String(n);
+          badge.hidden = false;
+        } else {
+          badge.textContent = '';
+          badge.hidden = true;
+        }
+      });
+    }
+
+    function refreshTicketBadges() {
+      // Anonymous users have no badges rendered; skip the request.
+      if (!document.getElementById('menu-notif-badge') && !document.getElementById('tickets-nav-badge')) return;
+      fetch("{% url 'ticket_notification_unread_count' %}", {
+        headers: { 'Accept': 'application/json' },
+        credentials: 'same-origin',
+      })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (data) {
+          if (!data || typeof data.unread === 'undefined') return;
+          setTicketBadges(data.unread);
+        })
+        .catch(function () {});
+    }
+
+    refreshTicketBadges();
+    setInterval(refreshTicketBadges, 60000);
 
     function saveTheme(themeId, darkMode) {
       return fetch("{% url 'set_theme' %}", {
