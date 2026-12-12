@@ -224,6 +224,12 @@ def theme_settings(request):
         banned = ip_banned = user_banned = False
         device_banned = False
         device_ban_reason = None
+        ban_reasons = []
+        ban_reason = ''
+        ban_expires_at = None
+        ban_permanent = False
+        unban_date_time = None
+        banned_readonly = False
     else:
         status = getattr(request, 'moderation', None)
         if isinstance(status, dict):
@@ -233,14 +239,34 @@ def theme_settings(request):
             device_banned = bool(status.get('device_ban_id'))
             reasons = status.get('reasons') or []
             device_ban_reason = reasons[0] if device_banned and reasons else None
+            ban_reasons = list(reasons)
+            ban_reason = '; '.join(r for r in reasons if r)
+            ban_expires_at = status.get('expires_at')
+            ban_permanent = bool(status.get('permanent'))
+            # Parse expiry for the {{ unban_date_time|date }} usage in base templates.
+            unban_date_time = None
+            if ban_expires_at:
+                try:
+                    from django.utils.dateparse import parse_datetime
+                    unban_date_time = parse_datetime(ban_expires_at)
+                    if unban_date_time is None:
+                        unban_date_time = ban_expires_at
+                except Exception:
+                    unban_date_time = ban_expires_at
+            # Read-only flag set by ModerationMiddleware for safe-method
+            # banned page views (plus True for any banned unsafe attempt).
+            banned_readonly = bool(getattr(request, 'banned_readonly', False) or banned)
         else:
-            # Middleware unavailable (e.g. in tests) — fail open, no queries.
+            # Middleware unavailable (e.g. in tests) - fail open, no queries.
             banned = ip_banned = user_banned = False
             device_banned = False
             device_ban_reason = None
-
-        if path.endswith('/help/'):
-            banned = ip_banned = user_banned = False
+            ban_reasons = []
+            ban_reason = ''
+            ban_expires_at = None
+            ban_permanent = False
+            unban_date_time = None
+            banned_readonly = False
 
     admin = user.is_authenticated and (user.is_staff or user.is_superuser)
 
@@ -263,6 +289,12 @@ def theme_settings(request):
         'admin': admin,
         'device_banned': device_banned,
         'device_ban_reason': device_ban_reason,
+        'banned_readonly': banned_readonly,
+        'ban_reasons': ban_reasons,
+        'ban_reason': ban_reason,
+        'ban_expires_at': ban_expires_at,
+        'ban_permanent': ban_permanent,
+        'unban_date_time': unban_date_time,
         'CF_SITE_KEY': settings.CF_SITE_KEY,
         'favicon_ico': FAVICON_DEFAULT['ico'],
         'favicon_svg': FAVICON_DEFAULT['svg'],

@@ -95,7 +95,7 @@
     <div class="order-preview-list">
       {% for vehicle in preview_vehicles %}
       <ul class="order-preview-bus">
-        <li><strong>{{ vehicle.fleet_number }}{% if vehicle.reg %} — {{ vehicle.reg }}{% endif %}</strong></li>
+        <li><strong>{{ vehicle.fleet_number }}{% if vehicle.reg %} - {{ vehicle.reg }}{% endif %}</strong></li>
         <li><span>{{ vehicle.vehicleType }}</span></li>
         {% if vehicle.livery %}<li><span>{{ vehicle.livery.name }}</span></li>{% endif %}
       </ul>

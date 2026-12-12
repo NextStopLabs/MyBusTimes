@@ -69,7 +69,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Started at: {timezone.now()}")
         self.stdout.write(f"Chunk size: {CHUNK_SIZE}")
         if dry_run:
-            self.stdout.write(self.style.WARNING("DRY RUN — no changes will be committed"))
+            self.stdout.write(self.style.WARNING("DRY RUN - no changes will be committed"))
         self.stdout.write("")
 
         # --- Step 1: collect all vehicle IDs ---
@@ -97,7 +97,7 @@ class Command(BaseCommand):
         self.stdout.write("")
 
         if not eligible_ids:
-            self.stdout.write("Nothing to backfill — all vehicles still have unarchived trips.")
+            self.stdout.write("Nothing to backfill - all vehicles still have unarchived trips.")
             return
 
         # --- Step 3: query TripArchive in chunks ---
@@ -151,7 +151,7 @@ class Command(BaseCommand):
 
         # --- Step 4: show sample / apply updates ---
         if dry_run:
-            self.stdout.write("[4/4] " + self.style.WARNING("DRY RUN — showing sample only"))
+            self.stdout.write("[4/4] " + self.style.WARNING("DRY RUN - showing sample only"))
             self.stdout.write(f"      {len(update_list):,} vehicle(s) would be updated")
             if update_list:
                 self.stdout.write("      Sample (up to 10):")

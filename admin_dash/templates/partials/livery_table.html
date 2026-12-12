@@ -3,16 +3,15 @@
   <td>{{ livery.name }}</td>
   <td><span class="sp-livery-dot" style="background: {{ livery.colour }};"></span></td>
   <td>
-    <svg width="48" height="32" class="sp-livery-svg" style="stroke: {{ livery.stroke_colour }}; background: {{ livery.left_css }}; border: 1px solid #000; color: {{ livery.text_colour }}; fill: {{ livery.text_colour }}; stroke-width: 3px;">
-      <text x="22" y="22">888</text>
+    <svg width="48" height="32" class="sp-livery-svg" style="background: {{ livery.left_css }}; border: 1px solid #000;">
+      <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ livery.text_colour }}" style="stroke: {{ livery.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
     </svg>
   </td>
   <td>
-    <svg width="48" height="32" class="sp-livery-svg" style="stroke: {{ livery.stroke_colour }}; background: {{ livery.right_css }}; border: 1px solid #000; color: {{ livery.text_colour }}; fill: {{ livery.text_colour }}; stroke-width: 3px;">
-      <text x="22" y="22">888</text>
+    <svg width="48" height="32" class="sp-livery-svg" style="background: {{ livery.right_css }}; border: 1px solid #000;">
+      <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ livery.text_colour }}" style="stroke: {{ livery.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
     </svg>
   </td>
-  <td></td>
   <td>{{ livery.added_by }}</td>
   {% if livery.published %}
   <td></td>

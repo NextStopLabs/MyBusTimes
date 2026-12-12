@@ -1,10 +1,10 @@
 # Simulated Position Push API
 
-Pushes a simulated GPS position (latitude / longitude / rotation) onto a single vehicle — used by the tracking/simulation systems and external ticketer devices to report where a vehicle is.
+Pushes a simulated GPS position (latitude / longitude / rotation) onto a single vehicle - used by the tracking/simulation systems and external ticketer devices to report where a vehicle is.
 
 - **Endpoint:** `POST /api/trips/vehicle/<vehicle_id>/simulate/`
 - **Rate limit:** 30 requests per minute per IP
-- **Auth:** Session key (ticketer-code system) — see below
+- **Auth:** Session key (ticketer-code system) - see below
 - **Base URL note:** paths below are relative to the site root (e.g. `https://yourdomain.com/api/trips/vehicle/123/simulate/`)
 
 ---
@@ -19,7 +19,7 @@ The endpoint uses the same session-key mechanism as the ticketer code system. Yo
 
 Login using either of these JSON body shapes:
 
-**Option A — user ID + ticketer code:**
+**Option A - user ID + ticketer code:**
 
 ```json
 {
@@ -28,7 +28,7 @@ Login using either of these JSON body shapes:
 }
 ```
 
-**Option B — username + password:**
+**Option B - username + password:**
 
 ```json
 {

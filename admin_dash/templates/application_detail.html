@@ -5,7 +5,7 @@
 <div class="sp-topbar">
   <div>
     <p class="sp-crumbs"><a href="{% url 'applications-management' %}">Applications</a> › #{{ application.id }}</p>
-    <h1 class="sp-title">Application — {{ application.applicant.username }}</h1>
+    <h1 class="sp-title">Application - {{ application.applicant.username }}</h1>
   </div>
   <div class="sp-topbar-actions">
     <span class="sp-badge">{{ application.get_status_display }}</span>
@@ -17,7 +17,7 @@
     <h2>Applicant</h2>
     <ul class="sp-kv">
       <li><span class="sp-k">Username</span><span>{{ application.applicant.username }}</span></li>
-      <li><span class="sp-k">Discord</span><span>{{ application.applicant.discord_username|default:"—" }}</span></li>
+      <li><span class="sp-k">Discord</span><span>{{ application.applicant.discord_username|default:"-" }}</span></li>
       <li><span class="sp-k">Email</span><span>{{ application.applicant.email }}</span></li>
       <li><span class="sp-k">Position</span><span>{{ application.position.name }}</span></li>
       <li><span class="sp-k">Submitted</span><span>{{ application.created_at|date:"Y-m-d H:i" }}</span></li>

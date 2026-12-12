@@ -173,7 +173,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Trips to archive: {total}")
 
         if dry_run:
-            self.stdout.write(self.style.WARNING("Dry run — no changes made"))
+            self.stdout.write(self.style.WARNING("Dry run - no changes made"))
             return
 
         total_archived = self._process_queryset(qs, chunk_size)

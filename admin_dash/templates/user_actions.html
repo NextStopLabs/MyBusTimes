@@ -1,8 +1,38 @@
 {% extends 'adminbase.html' %}
 
-{% block title %}{{ target.username }} — moderate{% endblock %}
+{% block title %}{{ target.username }} - moderate{% endblock %}
 
 {% block sp_content %}
+<style>
+  .sp-tabs[role="tablist"] { gap: .25rem; }
+  .sp-tabs .sp-tab[aria-selected="true"] {
+    border-color: var(--sp-accent);
+    font-weight: 700;
+    background: color-mix(in srgb, var(--sp-accent) 14%, transparent);
+  }
+  .sp-tab-panel[hidden] { display: none !important; }
+  .sp-tab-panel { animation: sp-fade .12s ease-in; }
+  @keyframes sp-fade { from { opacity: .4; } to { opacity: 1; } }
+  .sp-section-title {
+    font-size: .78rem;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    color: var(--sp-dim);
+    margin: 1.1rem 0 .5rem;
+  }
+  .sp-section-title:first-child { margin-top: 0; }
+  .sp-scroll-list {
+    max-height: 26rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding-right: .25rem;
+  }
+  .sp-list-row.is-cleared { opacity: .72; }
+  .sp-list-row.is-cleared .sp-grow > :first-child { text-decoration: none; }
+  .sp-badge-muted { opacity: .85; }
+</style>
+
 <div class="sp-topbar">
   <div>
     <p class="sp-crumbs"><a href="{% url 'users-management' %}">Users</a> › {{ target.username }}</p>
@@ -13,6 +43,8 @@
     <span class="sp-badge sp-badge-danger">Banned</span>
     {% elif not target.is_active %}
     <span class="sp-badge">Deactivated</span>
+    {% elif mod_warning_points %}
+    <span class="sp-badge sp-badge-warn">Warned</span>
     {% else %}
     <span class="sp-badge sp-badge-ok">Good standing</span>
     {% endif %}
@@ -21,318 +53,539 @@
 </div>
 
 <ul class="sp-facts">
-  <li><span class="k">Email</span><span class="v">{{ target.email|default:"—" }} · #{{ target.id }}</span></li>
+  <li><span class="k">Email</span><span class="v">{{ target.email|default:"-" }} · #{{ target.id }}</span></li>
   <li><span class="k">Joined</span><span class="v">{{ target.join_date|date:"Y-m-d" }}</span></li>
-  <li><span class="k">Active</span><span class="v">{% if target.last_active %}{{ target.last_active|timesince }} ago{% else %}—{% endif %}</span></li>
-  <li><span class="k">Last IP</span><span class="v">{% if masked_last_ip %}{{ masked_last_ip }}{% elif target.last_ip %}{{ target.last_ip }}{% else %}—{% endif %}</span></li>
-  <li><span class="k">Team</span><span class="v">{% if target.mbt_team %}{{ target.mbt_team.name }}{% else %}—{% endif %}{% if target.is_staff %} · staff{% endif %}{% if target.is_superuser %} · superuser{% endif %}</span></li>
-  <li><span class="k">Sub</span><span class="v">{% if stripe_sub %}{{ stripe_sub.subscription_id|truncatechars:18 }}{% else %}—{% endif %}</span></li>
+  <li><span class="k">Active</span><span class="v">{% if target.last_active %}{{ target.last_active|timesince }} ago{% else %}-{% endif %}</span></li>
+  <li><span class="k">Last IP</span><span class="v">{% if can_view_ip %}{% if masked_last_ip %}{{ masked_last_ip }}{% elif target.last_ip %}{{ target.last_ip }}{% else %}-{% endif %}{% else %}Hidden{% endif %}</span></li>
+  <li><span class="k">Team</span><span class="v">{% if target.mbt_team %}{{ target.mbt_team.name }}{% else %}-{% endif %}{% if target.is_staff %} · staff{% endif %}{% if target.is_superuser %} · superuser{% endif %}</span></li>
+  <li><span class="k">Sub</span><span class="v">{% if stripe_sub %}{{ stripe_sub.subscription_id|truncatechars:18 }}{% else %}-{% endif %}</span></li>
 </ul>
 
 {% if target.banned %}
 <div class="sp-alert sp-alert-danger">{{ target.banned_reason|default:"Banned" }}{% if target.banned_date %}{% if target.banned_date|date:"Y" == "9999" %} · permanent{% else %} · until {{ target.banned_date|date:"Y-m-d H:i" }}{% endif %}{% else %} · permanent{% endif %}</div>
 {% endif %}
 
-<div class="sp-tabs">
-  <a href="#timeline">Timeline ({{ mod_events|length }})</a>
-  <a href="#warnings">Warnings ({{ mod_warnings|length }})</a>
-  <a href="#alts">Linked ({{ mod_alts|length }})</a>
-  <a href="#devices">Devices ({{ devices|length }})</a>
-  <a href="#ips">Banned IPs ({{ banned_ips|length }})</a>
-  <a href="#actions">Actions</a>
-  <a href="#behavior">Behavior</a>
-  <a href="#profile">Profile</a>
+<div class="sp-tabs" role="tablist" aria-label="User sections" data-user-tabs>
+  <a href="?tab=user" role="tab" data-tab="user" class="sp-tab" {% if active_tab == 'user' %}aria-selected="true"{% else %}aria-selected="false" tabindex="-1"{% endif %}>User</a>
+  <a href="?tab=moderation" role="tab" data-tab="moderation" class="sp-tab" {% if active_tab == 'moderation' %}aria-selected="true"{% else %}aria-selected="false" tabindex="-1"{% endif %}>Moderation</a>
+  <a href="?tab=alts" role="tab" data-tab="alts" class="sp-tab" {% if active_tab == 'alts' %}aria-selected="true"{% else %}aria-selected="false" tabindex="-1"{% endif %}>Alts ({{ mod_alts|length }})</a>
 </div>
 
-<div class="sp-grid">
-  <div class="sp-card">
-    <h2 id="timeline">Timeline</h2>
-    <ul class="sp-list">
-      {% for e in mod_events %}
-      <li class="sp-list-row">
-        <span class="sp-grow"><strong>{{ e.get_action_display }}</strong> <span class="sp-dim">· {{ e.created_at|timesince }} ago{% if e.actor %} by {{ e.actor.username }}{% endif %}</span>{% if e.details %}<br>{{ e.details }}{% endif %}</span>
-      </li>
-      {% empty %}
-      <div class="sp-empty">No moderation history.</div>
-      {% endfor %}
-    </ul>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="add_note" />
-      <div class="sp-form-row">
-        <input name="note" class="sp-input" style="flex:1;min-width:12rem;" placeholder="Add a note..." />
-        <button class="sp-btn sp-btn-sm" type="submit">Add note</button>
-      </div>
-    </form>
-  </div>
-
-  <div class="sp-card">
-    <h2 id="warnings">Warnings</h2>
-    <ul class="sp-list">
-      {% for w in mod_warnings %}
-      <li class="sp-list-row">
-        <span class="sp-grow"><span class="sp-badge sp-badge-warn">+{{ w.points }}</span> {{ w.reason|default:"Warning"|truncatechars:120 }}<span class="sp-sub">{{ w.created_at|timesince }} ago{% if w.word %} · {{ w.word.word }}{% endif %}{% if w.matched_text %} · “{{ w.matched_text|truncatechars:60 }}”{% endif %}{% if w.cleared %} · cleared{% endif %}{% if w.triggered_ban %} · triggered a ban{% endif %}</span></span>
-      </li>
-      {% empty %}
-      <div class="sp-empty">No warnings on record.</div>
-      {% endfor %}
-    </ul>
-    {% if mod_warnings %}
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="clear_warnings" />
-      <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Clear all active warnings?')">Clear all warnings</button>
-    </form>
-    {% endif %}
-  </div>
-
-  <div class="sp-card">
-    <h2 id="alts">Linked accounts</h2>
-    <ul class="sp-list">
-      {% for entry in mod_alts %}
-      <li class="sp-list-row">
-        <span class="sp-grow"><a href="/admin/user/{{ entry.other.id }}/actions/">{{ entry.other.username }}</a> <span class="sp-badge">{{ entry.link.link_type }}</span>{% if entry.link.detail %}<span class="sp-sub">{{ entry.link.detail }}</span>{% endif %}{% if entry.link.dismissed %} <span class="sp-badge">dismissed</span>{% endif %}</span>
-        {% if not entry.link.dismissed %}
-        <span class="sp-list-actions">
-          <form method="post" class="sp-form-inline">
+<div class="sp-tab-panels" data-tab-panels>
+  {# ================= USER ================= #}
+  <section id="panel-user" class="sp-tab-panel" role="tabpanel" data-panel="user" aria-label="User" {% if active_tab != 'user' %}hidden{% endif %}>
+    <h2 class="sp-section-title">User info</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h2>Profile</h2>
+        <ul class="sp-list">
+          <li class="sp-list-row"><span class="sp-grow"><span class="sp-dim">Username</span><br><strong>{{ target.username }}</strong> <span class="sp-dim">#{{ target.id }}</span></span></li>
+          <li class="sp-list-row"><span class="sp-grow"><span class="sp-dim">Email</span><br>{{ target.email|default:"-" }}</span></li>
+          <li class="sp-list-row"><span class="sp-grow"><span class="sp-dim">Joined</span><br>{{ target.join_date|date:"Y-m-d H:i" }}</span></li>
+          <li class="sp-list-row"><span class="sp-grow"><span class="sp-dim">Last active</span><br>{% if target.last_active %}{{ target.last_active|timesince }} ago{% else %}-{% endif %}</span></li>
+          <li class="sp-list-row"><span class="sp-grow"><span class="sp-dim">Last IP</span><br><code class="sp-code">{% if can_view_ip %}{% if masked_last_ip %}{{ masked_last_ip }}{% elif target.last_ip %}{{ target.last_ip }}{% else %}-{% endif %}{% else %}Hidden{% endif %}</code></span></li>
+          <li class="sp-list-row"><span class="sp-grow"><span class="sp-dim">Team / roles</span><br>{% if target.mbt_team %}{{ target.mbt_team.name }}{% else %}-{% endif %}{% if target.is_staff %} · staff{% endif %}{% if target.is_superuser %} · superuser{% endif %}{% if not target.is_active %} · deactivated{% endif %}</span></li>
+        </ul>
+        <h3>Manage</h3>
+        <p><a href="{% url 'edit-user' target.id %}">Edit profile fields</a> · <a href="{{ admin_change_url }}">Full admin panel</a></p>
+        <div class="sp-form-row">
+          {% if can_export_data %}
+          <form method="post" action="{% url 'gdpr-export-download' target.id %}">
             {% csrf_token %}
-            <input type="hidden" name="action" value="dismiss_alt" />
-            <input type="hidden" name="link_id" value="{{ entry.link.id }}" />
-            <button class="sp-btn sp-btn-sm" type="submit">Dismiss</button>
-          </form>
-        </span>
-        {% endif %}
-      </li>
-      {% empty %}
-      <div class="sp-empty">No linked accounts found.</div>
-      {% endfor %}
-    </ul>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="refresh_alts" />
-      <button class="sp-btn sp-btn-sm" type="submit">Re-scan for alts</button>
-    </form>
-  </div>
-
-  <div class="sp-card">
-    <h2 id="devices">Devices</h2>
-    {% if devices %}
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="ban_user_devices" />
-      <div class="sp-form-row">
-        <input name="ban_reason" class="sp-input" style="flex:1;min-width:12rem;" placeholder="Reason..." />
-        <button class="sp-btn sp-btn-sm sp-btn-danger" type="submit" onclick="return confirm('Ban every known device linked to this user?')">Ban all</button>
-      </div>
-    </form>
-    {% endif %}
-    <ul class="sp-list">
-      {% for d in devices %}
-      <li class="sp-list-row">
-        <span class="sp-grow"><code class="sp-code">{{ d.fingerprint|slice:":12" }}…</code> <span class="sp-dim">· {{ d.seen_count }}× · {{ d.last_seen|timesince }} ago{% if d.last_ip %} · {{ d.last_ip }}{% endif %}</span>{% if d.user_agent %}<span class="sp-sub">{{ d.user_agent|truncatechars:80 }}</span>{% endif %}{% if d.is_banned %} <span class="sp-badge sp-badge-danger">Banned{% if d.ban_reason %}: {{ d.ban_reason }}{% endif %}</span>{% endif %}</span>
-        <span class="sp-list-actions">
-          {% if d.is_banned %}
-          <form method="post" class="sp-form-inline">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="unban_device" />
-            <input type="hidden" name="fingerprint" value="{{ d.fingerprint }}" />
-            <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Unban this device?')">Unban</button>
-          </form>
-          {% else %}
-          <form method="post" class="sp-form-inline">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="ban_device" />
-            <input type="hidden" name="fingerprint" value="{{ d.fingerprint }}" />
-            <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Ban this device?')">Ban</button>
+            <button class="sp-btn sp-btn-sm" type="submit">Download user data</button>
           </form>
           {% endif %}
-        </span>
-      </li>
-      {% empty %}
-      <div class="sp-empty">No tracked devices.</div>
-      {% endfor %}
-    </ul>
-  </div>
-
-  <div class="sp-card">
-    <h2 id="ips">Banned IPs</h2>
-    {% if banned_ips %}
-    <ul class="sp-list">
-      {% for ip in banned_ips %}
-      <li class="sp-list-row">
-        <span class="sp-grow"><code class="sp-code">{% if ip.masked_ip %}{{ ip.masked_ip }}{% elif ip.ip_address %}{{ ip.ip_address }}{% else %}—{% endif %}</code><span class="sp-sub">banned {{ ip.banned_at|timesince }} ago{% if ip.reason %} · {{ ip.reason }}{% endif %}</span></span>
-        <span class="sp-list-actions">
-          <form method="post" class="sp-form-inline">
+          {% if can_email_data %}
+          <form method="post" action="{% url 'gdpr-export-email' target.id %}">
             {% csrf_token %}
-            <input type="hidden" name="action" value="ip_unban" />
-            <input type="hidden" name="ban_id" value="{{ ip.id }}" />
-            <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Unban this IP?')">Unban</button>
+            <button class="sp-btn sp-btn-sm" type="submit">Email user data</button>
           </form>
-        </span>
-      </li>
-      {% endfor %}
-    </ul>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="ip_unban_all" />
-      <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Unban ALL IPs for this user?')">Unban all IPs</button>
-    </form>
-    {% else %}
-    <div class="sp-empty">No banned IPs.</div>
-    {% endif %}
-  </div>
-
-  <div class="sp-card">
-    <h2>Feature bans</h2>
-    {% if active_feature_bans %}
-    <p>{% for ban in active_feature_bans %}<span class="sp-badge sp-badge-danger">{{ ban.label }}</span>{% endfor %}</p>
-    {% endif %}
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="update_feature_bans" />
-      <div class="sp-checks sp-checks-3">
-        {% for ban_type in ban_type_options %}
-        <label><input type="checkbox" class="sp-check" name="banned_from" value="{{ ban_type.id }}" {% if ban_type.active %}checked{% endif %}> {{ ban_type.label }}</label>
-        {% endfor %}
+          {% endif %}
+        </div>
       </div>
-      <p><button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Update feature bans?')">Update feature bans</button></p>
-    </form>
-  </div>
-</div>
 
-<h2 id="actions">Actions</h2>
-<div class="sp-grid">
-  <div class="sp-card">
-    <h3>Warn</h3>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="warn_user" />
-      <div class="sp-field"><span>Points</span><input type="number" name="points" class="sp-input" value="1" min="1" max="10" /></div>
-      <div class="sp-field"><span>Reason</span><textarea name="warn_reason" class="sp-textarea" rows="2"></textarea></div>
-      <p class="sp-dim">{{ mod_threshold }} points auto-bans.</p>
-      <button class="sp-btn" type="submit" onclick="return confirm('Issue this warning?')">Issue warning</button>
-    </form>
-  </div>
-
-  <div class="sp-card">
-    <h3>Account ban</h3>
-    {% if target.banned %}
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="unban_user"/>
-      <button class="sp-btn" type="submit" onclick="return confirm('Lift ban for this user?')">Unban user</button>
-    </form>
-    {% else %}
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="ban_user"/>
-      <div class="sp-field"><span>Reason</span><textarea name="ban_reason" class="sp-textarea" rows="2" required></textarea></div>
-      <div class="sp-field"><span>Until (empty = indefinite)</span><input type="date" name="ban_until" class="sp-input" /></div>
-      <div class="sp-field"><span>Or days</span><input type="number" name="ban_duration_days" class="sp-input" min="1" placeholder="e.g. 7" /></div>
-      <button class="sp-btn sp-btn-danger" type="submit" onclick="return confirm('Ban this account?')">Ban account</button>
-    </form>
-    {% endif %}
-  </div>
-
-  <div class="sp-card">
-    <h3>IP ban</h3>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="ip_ban"/>
-      <div class="sp-field"><span>Last known IP</span><div><code class="sp-code">{% if masked_last_ip %}{{ masked_last_ip }}{% elif target.last_ip %}{{ target.last_ip }}{% else %}none{% endif %}</code></div></div>
-      <div class="sp-field"><span>Reason</span><textarea name="ban_reason" class="sp-textarea" rows="2" required></textarea></div>
-      <button class="sp-btn sp-btn-danger" type="submit" onclick="return confirm('IP bans are PERMANENT. Continue?')">Ban IP</button>
-    </form>
-  </div>
-
-  <div class="sp-card">
-    <h3>Account</h3>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="toggle_active" />
-      {% if target.is_active %}
-      <p><button class="sp-btn" type="submit">Deactivate account</button></p>
-      {% else %}
-      <p><button class="sp-btn" type="submit">Activate account</button></p>
-      {% endif %}
-    </form>
-    <p><a href="{% url 'edit-user' target.id %}">Edit profile fields</a> · <a href="{{ admin_change_url }}">Full admin panel</a></p>
-    <div class="sp-form-row">
-      <form method="post" action="{% url 'gdpr-export-download' target.id %}">
-        {% csrf_token %}
-        <button class="sp-btn sp-btn-sm" type="submit">Download user data</button>
-      </form>
-      <form method="post" action="{% url 'gdpr-export-email' target.id %}">
-        {% csrf_token %}
-        <button class="sp-btn sp-btn-sm" type="submit">Email user data</button>
-      </form>
-    </div>
-  </div>
-</div>
-
-<div class="sp-grid">
-  <div class="sp-card">
-    <h2 id="behavior">Behavior</h2>
-    <h3>Support tickets ({{ tickets|length }})</h3>
-    <ul class="sp-list">
-      {% for t in tickets|slice:":10" %}
-      <li class="sp-list-row"><span class="sp-grow"><a href="/tickets/{{ t.id }}/">Ticket #{{ t.id }}</a><span class="sp-sub">{{ t.get_status_display }} · {{ t.created_at|timesince }} ago</span></span></li>
-      {% empty %}
-      <div class="sp-empty">No support tickets.</div>
-      {% endfor %}
-    </ul>
-    <h3>Recent forum activity</h3>
-    <ul class="sp-list">
-      {% for m in forum_messages|slice:":10" %}
-      <li class="sp-list-row"><span class="sp-grow">{{ m.title|default:m.subject|default:"Message"|truncatechars:100 }}<span class="sp-sub">{{ m.created_at|timesince }} ago{% if m.thread %} · {{ m.thread.title }}{% endif %}</span><br>{{ m.body|truncatechars:200 }}</span></li>
-      {% empty %}
-      <div class="sp-empty">No forum messages.</div>
-      {% endfor %}
-    </ul>
-  </div>
-
-  <div class="sp-card">
-    <h2 id="profile">Profile</h2>
-    <h3>Badges</h3>
-    <ul class="sp-list">
-      {% for b in badges %}
-      <li class="sp-list-row">
-        <span class="sp-grow">{{ b.badge_name }}</span>
-        <span class="sp-list-actions">
-          <form method="post" class="sp-form-inline">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="remove_badge" />
-            <input type="hidden" name="badge_id" value="{{ b.id }}" />
-            <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Remove this badge?')">Remove</button>
-          </form>
-        </span>
-      </li>
-      {% empty %}
-      <div class="sp-empty">No badges.</div>
-      {% endfor %}
-    </ul>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="add_badge" />
-      <div class="sp-form-row">
-        <select name="badge_id" class="sp-select">
-          <option value="">Select badge</option>
-          {% for b in all_badges %}
-            {% if b not in badges %}
-            <option value="{{ b.id }}">{{ b.badge_name }}</option>
+      <div class="sp-card">
+        <h2>Badges</h2>
+        <ul class="sp-list">
+          {% for b in badges %}
+          <li class="sp-list-row">
+            <span class="sp-grow">{{ b.badge_name }}</span>
+            {% if can_edit_user %}
+            <span class="sp-list-actions">
+              <form method="post" class="sp-form-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="remove_badge" />
+                <input type="hidden" name="next_tab" value="user" />
+                <input type="hidden" name="badge_id" value="{{ b.id }}" />
+                <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Remove this badge?')">Remove</button>
+              </form>
+            </span>
             {% endif %}
+          </li>
+          {% empty %}
+          <div class="sp-empty">No badges.</div>
           {% endfor %}
-        </select>
-        <button class="sp-btn sp-btn-sm" type="submit">Add</button>
+        </ul>
+        {% if can_edit_user %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="add_badge" />
+          <input type="hidden" name="next_tab" value="user" />
+          <div class="sp-form-row">
+            <select name="badge_id" class="sp-select">
+              <option value="">Select badge</option>
+              {% for b in all_badges %}
+                {% if b not in badges %}
+                <option value="{{ b.id }}">{{ b.badge_name }}</option>
+                {% endif %}
+              {% endfor %}
+            </select>
+            <button class="sp-btn sp-btn-sm" type="submit">Add</button>
+          </div>
+        </form>
+        <h3>Admin notes</h3>
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="save_admin_notes" />
+          <input type="hidden" name="next_tab" value="user" />
+          <div class="sp-field"><textarea name="admin_notes" class="sp-textarea" rows="4">{{ target.admin_notes }}</textarea></div>
+          <button class="sp-btn sp-btn-sm" type="submit">Save notes</button>
+        </form>
+        {% else %}
+        {% if target.admin_notes %}<h3>Admin notes</h3><p class="sp-dim">{{ target.admin_notes }}</p>{% endif %}
+        {% endif %}
       </div>
-    </form>
-    <h3>Admin notes</h3>
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="action" value="save_admin_notes" />
-      <div class="sp-field"><textarea name="admin_notes" class="sp-textarea" rows="4">{{ target.admin_notes }}</textarea></div>
-      <button class="sp-btn sp-btn-sm" type="submit">Save notes</button>
-    </form>
-  </div>
+    </div>
+
+    <h2 class="sp-section-title">Bans / warnings</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h2>Warnings ({{ mod_warnings|length }})</h2>
+        <ul class="sp-list sp-scroll-list">
+          {% for w in mod_warnings %}
+          <li class="sp-list-row{% if w.cleared %} is-cleared{% endif %}">
+            <span class="sp-grow"><span class="sp-badge sp-badge-warn">+{{ w.points }}</span> <span class="sp-dim">{{ w.created_at|timesince }} ago</span> {{ w.reason|default:"Warning"|truncatechars:120 }} {% if w.cleared %}<span class="sp-badge sp-badge-ok">cleared{% if w.cleared_by %} by {{ w.cleared_by.username }}{% endif %}</span>{% else %}<span class="sp-badge sp-badge-warn">active</span>{% endif %}{% if w.word or w.matched_text or w.triggered_ban %}<br><span class="sp-sub">{% if w.word %}{{ w.word.word }}{% endif %}{% if w.matched_text %}{% if w.word %} · {% endif %}“{{ w.matched_text|truncatechars:60 }}”{% endif %}{% if w.triggered_ban %} · triggered a ban{% if not w.triggered_ban.active %} (ban lifted){% endif %}{% endif %}</span>{% endif %}</span>
+          </li>
+          {% empty %}
+          <div class="sp-empty">No warnings on record.</div>
+          {% endfor %}
+        </ul>
+        {% if active_feature_bans %}
+        <p>{% for ban in active_feature_bans %}<span class="sp-badge sp-badge-danger">{{ ban.label }}</span>{% endfor %}</p>
+        {% endif %}
+      </div>
+
+      <div class="sp-card">
+        <h2>Timeline ({{ mod_events|length }})</h2>
+        <ul class="sp-list sp-scroll-list">
+          {% for e in mod_events %}
+          <li class="sp-list-row{% if e.action == 'warning' and e.warning and e.warning.cleared %} is-cleared{% endif %}{% if e.action == 'word_hit' and e.warning and e.warning.cleared %} is-cleared{% endif %}{% if e.action == 'site_ban' or e.action == 'ip_ban' or e.action == 'device_ban' or e.action == 'feature_ban' %}{% if e.ban and not e.ban.active %} is-cleared{% endif %}{% endif %}">
+            <span class="sp-grow"><strong>{{ e.get_action_display }}</strong> <span class="sp-dim">· {{ e.created_at|timesince }} ago{% if e.actor %} by {{ e.actor.username }}{% endif %}</span> {% if e.action == 'warning' and e.warning %}{% if e.warning.cleared %}<span class="sp-badge sp-badge-ok">cleared{% if e.warning.cleared_by %} by {{ e.warning.cleared_by.username }}{% endif %}</span>{% else %}<span class="sp-badge sp-badge-warn">active</span>{% endif %}{% elif e.action == 'word_hit' and e.warning %}{% if e.warning.cleared %}<span class="sp-badge sp-badge-ok">warning cleared</span>{% endif %}{% elif e.action == 'site_ban' or e.action == 'ip_ban' or e.action == 'device_ban' or e.action == 'feature_ban' %}{% if e.ban %}{% if not e.ban.active %}<span class="sp-badge sp-badge-ok">lifted</span>{% elif e.ban.is_expired %}<span class="sp-badge sp-badge-muted">expired</span>{% else %}<span class="sp-badge sp-badge-danger">active</span>{% endif %}{% endif %}{% elif e.action == 'warnings_cleared' or e.action == 'site_unban' or e.action == 'ip_unban' or e.action == 'device_unban' or e.action == 'feature_unban' %}<span class="sp-badge sp-badge-ok">resolved</span>{% endif %}{% if e.details %}<br>{{ e.details }}{% endif %}</span>
+          </li>
+          {% empty %}
+          <div class="sp-empty">No moderation history.</div>
+          {% endfor %}
+        </ul>
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="add_note" />
+          <input type="hidden" name="next_tab" value="user" />
+          <div class="sp-form-row">
+            <input name="note" class="sp-input" style="flex:1;min-width:12rem;" placeholder="Add a note..." {% if not can_edit_user %}disabled{% endif %} />
+            <button class="sp-btn sp-btn-sm" type="submit" {% if not can_edit_user %}disabled title="Requires Edit users permission"{% endif %}>Add note</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <h2 class="sp-section-title">Activity</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h2>Support tickets ({{ tickets|length }})</h2>
+        <ul class="sp-list">
+          {% for t in tickets|slice:":10" %}
+          <li class="sp-list-row"><span class="sp-grow"><a href="/tickets/{{ t.id }}/">Ticket #{{ t.id }}</a><span class="sp-sub">{{ t.get_status_display }} · {{ t.created_at|timesince }} ago</span></span></li>
+          {% empty %}
+          <div class="sp-empty">No support tickets.</div>
+          {% endfor %}
+        </ul>
+      </div>
+      <div class="sp-card">
+        <h2>Recent forum activity</h2>
+        <ul class="sp-list">
+          {% for m in forum_messages|slice:":10" %}
+          <li class="sp-list-row"><span class="sp-grow">{{ m.title|default:m.subject|default:"Message"|truncatechars:100 }}<span class="sp-sub">{{ m.created_at|timesince }} ago{% if m.thread %} · {{ m.thread.title }}{% endif %}</span><br>{{ m.body|truncatechars:200 }}</span></li>
+          {% empty %}
+          <div class="sp-empty">No forum messages.</div>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  {# ================= MODERATION ================= #}
+  <section id="panel-moderation" class="sp-tab-panel" role="tabpanel" data-panel="moderation" aria-label="Moderation" {% if active_tab != 'moderation' %}hidden{% endif %}>
+    <h2 class="sp-section-title">Warn</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h3>Issue warning</h3>
+        {% if can_ban %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="warn_user" />
+          <input type="hidden" name="next_tab" value="moderation" />
+          <div class="sp-field"><span>Points</span><input type="number" name="points" class="sp-input" value="1" min="1" max="10" /></div>
+          <div class="sp-field"><span>Reason</span><textarea name="warn_reason" class="sp-textarea" rows="2"></textarea></div>
+          <p class="sp-dim">{{ mod_threshold }} points auto-bans. Currently {{ mod_warning_points }}/{{ mod_threshold }}.</p>
+          <button class="sp-btn" type="submit" onclick="return confirm('Issue this warning?')">Issue warning</button>
+        </form>
+        {% else %}
+        <div class="sp-empty">Your role can't issue warnings.</div>
+        {% endif %}
+      </div>
+      <div class="sp-card">
+        <h3>Clear warnings</h3>
+        {% if mod_active_warning_count %}
+        <p class="sp-dim">{{ mod_active_warning_count }} active warning(s) ({{ mod_warning_points }} point(s)). {{ mod_warnings|length }} total on record including cleared.</p>
+        {% if can_unban %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="clear_warnings" />
+          <input type="hidden" name="next_tab" value="moderation" />
+          <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Clear all active warnings? Active warning-triggered auto-bans will also be lifted. Cleared warnings stay on record as history.')">Clear all warnings</button>
+        </form>
+        {% else %}
+        <p class="sp-dim">Clearing warnings needs the Unban permission - ask a mod manager.</p>
+        {% endif %}
+        {% elif mod_warnings %}
+        <p class="sp-dim">No active warnings. {{ mod_warnings|length }} cleared warning(s) kept on record.</p>
+        {% else %}
+        <div class="sp-empty">No warnings on record.</div>
+        {% endif %}
+      </div>
+    </div>
+
+    <h2 class="sp-section-title">Ban</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h3>Account ban</h3>
+        {% if target.banned %}
+        {% if can_unban %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="unban_user"/>
+          <input type="hidden" name="next_tab" value="moderation" />
+          <button class="sp-btn" type="submit" onclick="return confirm('Lift ban for this user?')">Unban user</button>
+        </form>
+        {% else %}
+        <p class="sp-dim">This account is banned. Lifting it needs the Unban permission.</p>
+        {% endif %}
+        {% else %}
+        {% if can_ban %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="ban_user"/>
+          <input type="hidden" name="next_tab" value="moderation" />
+          <div class="sp-field"><span>Reason</span><textarea name="ban_reason" class="sp-textarea" rows="2" required></textarea></div>
+          <div class="sp-field"><span>Until (empty = indefinite)</span><input type="date" name="ban_until" class="sp-input" /></div>
+          <div class="sp-field"><span>Or days</span><input type="number" name="ban_duration_days" class="sp-input" min="1" placeholder="e.g. 7" /></div>
+          <button class="sp-btn sp-btn-danger" type="submit" onclick="return confirm('Ban this account?')">Ban account</button>
+        </form>
+        {% else %}
+        <div class="sp-empty">Your role can't place bans.</div>
+        {% endif %}
+        {% endif %}
+      </div>
+
+      <div class="sp-card">
+        <h3>IP ban</h3>
+        {% if can_ip_ban %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="ip_ban"/>
+          <input type="hidden" name="next_tab" value="moderation" />
+          <div class="sp-field"><span>Last known IP</span><div><code class="sp-code">{% if can_view_ip %}{% if masked_last_ip %}{{ masked_last_ip }}{% elif target.last_ip %}{{ target.last_ip }}{% else %}none{% endif %}{% else %}Hidden - you can still place the ban{% endif %}</code></div></div>
+          <div class="sp-field"><span>Reason</span><textarea name="ban_reason" class="sp-textarea" rows="2" required></textarea></div>
+          <button class="sp-btn sp-btn-danger" type="submit" onclick="return confirm('IP bans are PERMANENT. Continue?')">Ban IP</button>
+        </form>
+        {% else %}
+        <div class="sp-empty">Your role can't place IP bans.</div>
+        {% endif %}
+      </div>
+
+      <div class="sp-card">
+        <h3>Account status</h3>
+        {% if target.is_active %}
+          {% if can_ban %}
+          <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="toggle_active" />
+            <input type="hidden" name="next_tab" value="moderation" />
+            <p><button class="sp-btn" type="submit">Deactivate account</button></p>
+          </form>
+          {% else %}
+          <div class="sp-empty">Your role can't deactivate accounts.</div>
+          {% endif %}
+        {% else %}
+          {% if can_unban %}
+          <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="toggle_active" />
+            <input type="hidden" name="next_tab" value="moderation" />
+            <p><button class="sp-btn" type="submit">Activate account</button></p>
+          </form>
+          {% else %}
+          <div class="sp-empty">Account deactivated. Reactivating needs the Unban permission.</div>
+          {% endif %}
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="sp-card" style="margin-top:.85rem;">
+      <h3 style="margin-top:0;">Feature bans</h3>
+      {% if active_feature_bans %}
+      <p>{% for ban in active_feature_bans %}<span class="sp-badge sp-badge-danger">{{ ban.label }}</span>{% endfor %}</p>
+      {% endif %}
+      {% if can_ban or can_unban %}
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="update_feature_bans" />
+        <input type="hidden" name="next_tab" value="moderation" />
+        <div class="sp-checks sp-checks-3">
+          {% for ban_type in ban_type_options %}
+          <label><input type="checkbox" class="sp-check" name="banned_from" value="{{ ban_type.id }}" {% if ban_type.active %}checked{% endif %}> {{ ban_type.label }}</label>
+          {% endfor %}
+        </div>
+        {% if can_ban and not can_unban %}<p class="sp-dim">You can add bans. Removing one needs a mod manager.</p>{% endif %}
+        {% if can_unban and not can_ban %}<p class="sp-dim">You can lift bans. Adding one needs the Ban permission.</p>{% endif %}
+        <p><button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Update feature bans?')">Update feature bans</button></p>
+      </form>
+      {% else %}
+      <div class="sp-empty">Your role can't change feature bans.</div>
+      {% endif %}
+    </div>
+
+    <h2 class="sp-section-title">Devices ({{ devices|length }})</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h2>Devices</h2>
+        {% if devices and can_ban %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="ban_user_devices" />
+          <input type="hidden" name="next_tab" value="moderation" />
+          <div class="sp-form-row">
+            <input name="ban_reason" class="sp-input" style="flex:1;min-width:12rem;" placeholder="Reason..." />
+            <button class="sp-btn sp-btn-sm sp-btn-danger" type="submit" onclick="return confirm('Ban every known device linked to this user?')">Ban all</button>
+          </div>
+        </form>
+        {% endif %}
+        <ul class="sp-list">
+          {% for d in devices %}
+          <li class="sp-list-row">
+            <span class="sp-grow"><code class="sp-code">{{ d.fingerprint|slice:":12" }}…</code> <span class="sp-dim">· {{ d.seen_count }}× · {{ d.last_seen|timesince }} ago{% if can_view_ip and d.last_ip %} · {{ d.last_ip }}{% endif %}</span>{% if d.user_agent %}<span class="sp-sub">{{ d.user_agent|truncatechars:80 }}</span>{% endif %}{% if d.is_banned %} <span class="sp-badge sp-badge-danger">Banned{% if d.ban_reason %}: {{ d.ban_reason }}{% endif %}</span>{% endif %}</span>
+            <span class="sp-list-actions">
+              {% if d.is_banned %}
+              {% if can_unban %}
+              <form method="post" class="sp-form-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="unban_device" />
+                <input type="hidden" name="next_tab" value="moderation" />
+                <input type="hidden" name="fingerprint" value="{{ d.fingerprint }}" />
+                <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Unban this device?')">Unban</button>
+              </form>
+              {% endif %}
+              {% else %}
+              {% if can_ban %}
+              <form method="post" class="sp-form-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="ban_device" />
+                <input type="hidden" name="next_tab" value="moderation" />
+                <input type="hidden" name="fingerprint" value="{{ d.fingerprint }}" />
+                <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Ban this device?')">Ban</button>
+              </form>
+              {% endif %}
+              {% endif %}
+            </span>
+          </li>
+          {% empty %}
+          <div class="sp-empty">No tracked devices.</div>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+
+    {% if can_view_ip or can_ip_ban or can_ip_unban %}
+    <h2 class="sp-section-title">IPs ({{ banned_ips|length }})</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h2>Banned IPs</h2>
+        {% if banned_ips %}
+        <ul class="sp-list">
+          {% for ip in banned_ips %}
+          <li class="sp-list-row">
+            <span class="sp-grow"><code class="sp-code">{% if can_view_ip %}{% if ip.masked_ip %}{{ ip.masked_ip }}{% elif ip.ip_address %}{{ ip.ip_address }}{% else %}-{% endif %}{% else %}Hidden{% endif %}</code><span class="sp-sub">banned {{ ip.banned_at|timesince }} ago{% if ip.reason %} · {{ ip.reason }}{% endif %}</span></span>
+            {% if can_ip_unban %}
+            <span class="sp-list-actions">
+              <form method="post" class="sp-form-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="ip_unban" />
+                <input type="hidden" name="next_tab" value="moderation" />
+                <input type="hidden" name="ban_id" value="{{ ip.id }}" />
+                <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Unban this IP?')">Unban</button>
+              </form>
+            </span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% if can_ip_unban %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="ip_unban_all" />
+          <input type="hidden" name="next_tab" value="moderation" />
+          <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Unban ALL IPs for this user?')">Unban all IPs</button>
+        </form>
+        {% endif %}
+        {% else %}
+        <div class="sp-empty">No banned IPs.</div>
+        {% endif %}
+        {% if not can_view_ip %}<p class="sp-dim">IP addresses are hidden for your role.</p>{% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if can_review_appeals %}
+    <h2 class="sp-section-title">Ban appeals ({{ mod_appeals|length }})</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h3 style="margin-top:0;">Appeals from this user</h3>
+        {% if mod_appeals %}
+        <ul class="sp-list">
+          {% for a in mod_appeals %}
+          <li class="sp-list-row">
+            <span class="sp-grow">
+              <span class="sp-badge {% if a.status == 'pending' %}sp-badge-warn{% endif %}">{{ a.get_status_display }}</span>
+              <span class="sp-dim">#{{ a.pk }} · {{ a.created_at|timesince }} ago</span>
+              <span class="sp-sub">{{ a.message|truncatechars:160 }}</span>
+              {% if a.decision_note %}<span class="sp-sub">Staff: {{ a.decision_note|truncatechars:160 }}</span>{% endif %}
+            </span>
+            <span class="sp-list-actions">
+              <a class="sp-btn sp-btn-sm" href="{% url 'appeal-reviews' %}">Review</a>
+            </span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <div class="sp-empty">No appeals from this user.</div>
+        {% endif %}
+        <p class="sp-dim"><a href="{% url 'appeal-reviews' %}">Open appeal queue</a></p>
+      </div>
+    </div>
+    {% endif %}
+  </section>
+
+  {# ================= ALTS ================= #}
+  <section id="panel-alts" class="sp-tab-panel" role="tabpanel" data-panel="alts" aria-label="Linked accounts" {% if active_tab != 'alts' %}hidden{% endif %}>
+    <h2 class="sp-section-title">Linked accounts ({{ mod_alts|length }})</h2>
+    <div class="sp-grid">
+      <div class="sp-card">
+        <h2>Alts</h2>
+        <ul class="sp-list">
+          {% for entry in mod_alts %}
+          <li class="sp-list-row">
+            <span class="sp-grow"><a href="/admin/user/{{ entry.other.id }}/actions/">{{ entry.other.username }}</a> <span class="sp-badge">{{ entry.link.link_type }}</span>{% if entry.link.detail %}<span class="sp-sub">{{ entry.link.detail }}</span>{% endif %}{% if entry.link.dismissed %} <span class="sp-badge">dismissed</span>{% endif %}</span>
+            {% if not entry.link.dismissed %}
+            {% if can_ban or can_unban %}
+            <span class="sp-list-actions">
+              <form method="post" class="sp-form-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="dismiss_alt" />
+                <input type="hidden" name="next_tab" value="alts" />
+                <input type="hidden" name="link_id" value="{{ entry.link.id }}" />
+                <button class="sp-btn sp-btn-sm" type="submit">Dismiss</button>
+              </form>
+            </span>
+            {% endif %}
+            {% endif %}
+          </li>
+          {% empty %}
+          <div class="sp-empty">No linked accounts found.</div>
+          {% endfor %}
+        </ul>
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="refresh_alts" />
+          <input type="hidden" name="next_tab" value="alts" />
+          <button class="sp-btn sp-btn-sm" type="submit">Re-scan for alts</button>
+        </form>
+      </div>
+    </div>
+  </section>
 </div>
+
+<script>
+(function(){
+  var tabList = document.querySelector('[data-user-tabs]');
+  if (!tabList) return;
+  var tabs = Array.prototype.slice.call(tabList.querySelectorAll('[data-tab]'));
+  var panels = Array.prototype.slice.call(document.querySelectorAll('[data-panel]'));
+
+  function currentName(){
+    try {
+      var q = new URLSearchParams(window.location.search);
+      return q.get('tab');
+    } catch(e){ return null; }
+  }
+
+  var legacy = {timeline:'user', warnings:'user', linked:'alts', devices:'moderation', network:'moderation', actions:'moderation', activity:'user', profile:'user'};
+
+  function normalize(name){
+    if (!name) return null;
+    if (tabs.some(function(t){ return t.getAttribute('data-tab') === name; })) return name;
+    return legacy[name] || null;
+  }
+
+  function activate(name, updateUrl){
+    name = normalize(name) || (tabs[0] && tabs[0].getAttribute('data-tab'));
+    tabs.forEach(function(t){
+      var on = t.getAttribute('data-tab') === name;
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) { t.removeAttribute('tabindex'); }
+      else { t.setAttribute('tabindex', '-1'); }
+    });
+    panels.forEach(function(p){
+      var on = p.getAttribute('data-panel') === name;
+      if (on) { p.removeAttribute('hidden'); }
+      else { p.setAttribute('hidden', ''); }
+    });
+    if (updateUrl) {
+      try {
+        var url = new URL(window.location.href);
+        url.searchParams.set('tab', name);
+        window.history.replaceState(null, '', url.toString());
+      } catch(e){}
+    }
+    return name;
+  }
+
+  tabs.forEach(function(tab){
+    tab.addEventListener('click', function(e){
+      e.preventDefault();
+      activate(tab.getAttribute('data-tab'), true);
+    });
+    tab.addEventListener('keydown', function(e){
+      var i = tabs.indexOf(tab);
+      var next = null;
+      if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length];
+      if (e.key === 'ArrowLeft') next = tabs[(i - 1 + tabs.length) % tabs.length];
+      if (e.key === 'Home') next = tabs[0];
+      if (e.key === 'End') next = tabs[tabs.length - 1];
+      if (next) { e.preventDefault(); next.focus(); activate(next.getAttribute('data-tab'), true); }
+    });
+  });
+
+  activate(currentName(), false);
+})();
+</script>
 {% endblock %}

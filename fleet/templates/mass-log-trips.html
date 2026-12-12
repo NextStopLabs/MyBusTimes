@@ -406,7 +406,7 @@ document.addEventListener("DOMContentLoaded", function () {
       },
       templateResult: function(item) {
         if (!item.id) return item.text;
-        return item.text + (item.category ? ' — ' + item.category : '');
+        return item.text + (item.category ? ' - ' + item.category : '');
       }
     });
 
@@ -433,7 +433,7 @@ document.addEventListener("DOMContentLoaded", function () {
       },
       templateResult: function(item) {
         if (!item.id) return item.text;
-        return item.text + (item.category ? ' — ' + item.category : '');
+        return item.text + (item.category ? ' - ' + item.category : '');
       }
     });
   }

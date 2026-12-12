@@ -61,6 +61,108 @@
         gap: 0.5rem;
     }
 
+    .warnings-card {
+        background: var(--background-color);
+        border: 1px solid var(--border-color);
+        border-radius: 0.5em;
+        padding: 1em 1.25em;
+        margin-bottom: 1.25rem;
+    }
+
+    .warnings-card.has-warnings {
+        border-left: 5px solid #d97706;
+    }
+
+    .warnings-card.no-warnings {
+        border-left: 5px solid #28a745;
+    }
+
+    .warnings-card h3 {
+        margin-top: 0;
+        margin-bottom: 0.5em;
+        font-size: 20px;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    .warnings-points {
+        display: inline-block;
+        padding: 0.15rem 0.6rem;
+        border-radius: 999px;
+        border: 1px solid #d97706;
+        color: #d97706;
+        background: transparent;
+        font-size: 0.75rem;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+
+    .warnings-points.warnings-good {
+        border-color: #28a745;
+        color: #28a745;
+        background: transparent;
+    }
+
+    .warnings-list {
+        list-style: none;
+        margin: 0.75em 0 0 0;
+        padding: 0;
+    }
+
+    .warnings-list li {
+        border-top: 1px solid var(--border-color);
+        padding: 0.6em 0;
+        line-height: 1.4;
+    }
+
+    .warnings-list li:first-child {
+        border-top: none;
+        padding-top: 0;
+    }
+
+    .warnings-meta {
+        display: block;
+        font-size: 0.8rem;
+        opacity: 0.85;
+        margin-top: 0.2em;
+    }
+
+    .warnings-status-active {
+        color: #d97706;
+        font-weight: 600;
+    }
+
+    .warnings-status-cleared {
+        color: #28a745;
+        font-weight: 600;
+    }
+
+    .warnings-note {
+        font-size: 0.8rem;
+        opacity: 0.85;
+        margin-bottom: 0;
+    }
+
+    .warnings-toggle {
+        display: inline-block;
+        margin-top: 0.6em;
+        padding: 0.35rem 0.9rem;
+        border-radius: 999px;
+        border: 1px solid var(--border-color);
+        background: transparent;
+        color: inherit;
+        font-size: 0.85rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .warnings-toggle:hover {
+        border-color: #d97706;
+        color: #d97706;
+    }
+
     .plan-card {
         display: flex;
         flex-wrap: wrap;
@@ -265,6 +367,56 @@
         </div>
     </div>
     {% endfor %}
+</div>
+{% endif %}
+{% if owner %}
+<div class="warnings-card {% if mod_warning_points %}has-warnings{% else %}no-warnings{% endif %}">
+    <h3>My Warnings
+        <span class="warnings-points {% if not mod_warning_points %}warnings-good{% endif %}">{{ mod_warning_points }}/{{ mod_threshold }} active points</span>
+    </h3>
+    {% if mod_warnings %}
+    <ul class="warnings-list" data-warnings-list>
+        {% for w in mod_warnings %}
+        <li{% if forloop.counter > 5 %} class="warnings-extra" hidden{% endif %}>
+            <strong>+{{ w.points }}</strong> {{ w.reason|default:"Warning" }}
+            <span class="warnings-meta">
+                {{ w.created_at|date:"j M Y, H:i" }} ({{ w.created_at|timesince }} ago)
+                {% if w.cleared %}
+                    · <span class="warnings-status-cleared">Cleared</span>
+                {% elif w.expires_at %}
+                    {% if w.expires_at > now %}· Active · expires {{ w.expires_at|date:"j M Y, H:i" }}{% else %}· Expired{% endif %}
+                {% else %}
+                    · <span class="warnings-status-active">Active</span>
+                {% endif %}
+                {% if w.triggered_ban %}· This warning triggered a ban{% endif %}
+            </span>
+        </li>
+        {% endfor %}
+    </ul>
+    {% if mod_warnings|length > 5 %}
+    <button type="button" class="warnings-toggle" data-warnings-toggle aria-expanded="false">View all {{ mod_warnings|length }} warnings</button>
+    <script>
+    (function(){
+      var btn = document.querySelector('[data-warnings-toggle]');
+      var list = document.querySelector('[data-warnings-list]');
+      if (!btn || !list) return;
+      var total = list.querySelectorAll('li').length;
+      btn.addEventListener('click', function(){
+        var expanded = btn.getAttribute('aria-expanded') === 'true';
+        list.querySelectorAll('.warnings-extra').forEach(function(li){
+          if (expanded) { li.setAttribute('hidden', ''); }
+          else { li.removeAttribute('hidden'); }
+        });
+        btn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+        btn.textContent = expanded ? ('View all ' + total + ' warnings') : 'Show fewer';
+      });
+    })();
+    </script>
+    {% endif %}
+    {% else %}
+    <p>No warnings on your account. Keep it that way!</p>
+    {% endif %}
+    <p class="warnings-note">If you reach {{ mod_threshold }} active warning points your account is automatically banned. Cleared or expired warnings no longer count towards this total.</p>
 </div>
 {% endif %}
 <div class="flex-wrapper">

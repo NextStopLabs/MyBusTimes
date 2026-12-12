@@ -17,6 +17,7 @@ loads, and signup-alt detection runs off-request via ``on_commit``.
 
 import hashlib
 import logging
+import re
 import uuid
 from datetime import timedelta
 
@@ -327,13 +328,13 @@ def _legacy_user_banned(user_id):
         return False
     if not user or not user.get('banned'):
         return False
-    banned_date = user.get('banned_date')
-    if banned_date is None:
-        return True
-    try:
-        return banned_date > timezone.now()
-    except Exception:
-        return True
+    # Fail closed: the denormalised ``banned`` flag means banned. The date
+    # field has historically held both "banned on" and "banned until"
+    # values, so a past date must NOT silently un-ban the user here -
+    # expiry is authoritative via the Ban table (which resyncs/clears this
+    # flag). Treating a stale flag as "not banned" is what let banned
+    # accounts keep using the site.
+    return True
 
 
 def _legacy_ip_banned(ip):
@@ -397,10 +398,8 @@ def _sync_user_flag(user):
             user.banned_reason = row.get('reason') or ''
             user.banned_date = row.get('expires_at')
         else:
-            # Fall back to legacy flag only if no new ban exists; callers
-            # that just unbanned already cleared it explicitly.
-            if user.banned and _legacy_user_banned(user.pk):
-                return
+            # Ban table is the source of truth (legacy rows were migrated).
+            # Clear the denormalised flag whenever no active Ban remains.
             user.banned = False
             user.banned_reason = ''
             user.banned_date = None
@@ -426,6 +425,248 @@ def log_event(subject=None, actor=None, action='note', details='', ban=None,
     except Exception:
         logger.exception('Failed to write moderation event')
         return None
+
+
+def _send_user_email(user, subject, message):
+    """Send an email to a user, never raising (moderation must not break)."""
+    try:
+        email = (getattr(user, "email", "") or "").strip()
+        if not email or "@" not in email:
+            return
+        from django.core.mail import send_mail
+        send_mail(
+            subject=subject,
+            message=message,
+            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "MyBusTimes <no-reply@mybustimes.cc>"),
+            recipient_list=[email],
+            fail_silently=True,
+        )
+    except Exception:
+        logger.exception("Failed to send moderation email to user %s", getattr(user, "pk", "?"))
+
+
+class _SimpleUser:
+    """Minimal stand-in carrying pk/username/email for the email helper."""
+
+    def __init__(self, pk, username, email):
+        self.pk = pk
+        self.username = username
+        self.email = email
+
+
+def _schedule_user_email(user_id, subject, message):
+    """Send after the current transaction commits (or immediately)."""
+    try:
+        from django.contrib.auth import get_user_model
+
+        def _send():
+            try:
+                row = get_user_model().objects.filter(pk=user_id).values("email", "username").first()
+                if not row or not (row.get("email") or "").strip():
+                    return
+                _send_user_email(
+                    _SimpleUser(user_id, row.get("username") or "there", row.get("email")),
+                    subject,
+                    message,
+                )
+            except Exception:
+                logger.exception("Failed to send scheduled moderation email to user %s", user_id)
+
+        try:
+            transaction.on_commit(_send)
+        except Exception:
+            _send()
+    except Exception:
+        pass
+
+
+def _ban_expiry_line(expires_at):
+    if expires_at is None:
+        return "Duration: Permanent"
+    try:
+        local = timezone.localtime(expires_at)
+        return f'Expires: {local.strftime("%d %b %Y, %H:%M %Z")}'
+    except Exception:
+        return f"Expires: {expires_at}"
+
+
+def _notify_site_ban(user, reason, expires_at, source="manual"):
+    try:
+        user_id = getattr(user, "pk", None)
+        username = getattr(user, "username", None) or "there"
+        if not user_id:
+            return
+        base_url = getattr(settings, "BASE_URL", "https://www.mybustimes.cc").rstrip("/")
+        if source == "warning":
+            intro = "Your MyBusTimes account has been automatically banned after reaching the warning-points threshold."
+        else:
+            intro = "Your MyBusTimes account has been banned."
+        message = (
+            f"Hi {username},\n\n"
+            f"{intro}\n\n"
+            f'Reason: {reason or "No reason given"}\n'
+            f"{_ban_expiry_line(expires_at)}\n\n"
+            "While banned you can still read most of the site, but you cannot post, vote, "
+            "or use interactive features.\n\n"
+            "If you believe this was a mistake you can appeal here:\n"
+            f"{base_url}/appeal/\n\n"
+            "Or contact support@mybustimes.cc.\n\n"
+            "- The MyBusTimes Team\n"
+        )
+        _schedule_user_email(user_id, "Your MyBusTimes account has been banned", message)
+    except Exception:
+        logger.exception("Failed to schedule ban email for user %s", getattr(user, "pk", "?"))
+
+
+def _notify_warning(user, points, reason, total, threshold, triggered_ban):
+    try:
+        user_id = getattr(user, "pk", None)
+        username = getattr(user, "username", None) or "there"
+        if not user_id:
+            return
+        if triggered_ban is not None:
+            extra = (
+                f"\nThis warning took you to {total} points (threshold is {threshold}), "
+                "so your account has also been banned. You will receive a separate email "
+                "about the ban.\n"
+            )
+        elif total >= threshold - 1:
+            extra = (
+                f"\nYou now have {total} of {threshold} warning points. One more warning "
+                "may result in an automatic ban.\n"
+            )
+        else:
+            extra = f"\nYou now have {total} of {threshold} warning points.\n"
+        message = (
+            f"Hi {username},\n\n"
+            "You have received a warning on MyBusTimes.\n\n"
+            f'Reason: {reason or "No reason given"}\n'
+            f"Points for this warning: {points}\n"
+            f"{extra}\n"
+            "Please review the site rules to avoid further action. "
+            "If you believe this was a mistake, contact support@mybustimes.cc.\n\n"
+            "- The MyBusTimes Team\n"
+        )
+        _schedule_user_email(user_id, "You have received a warning on MyBusTimes", message)
+    except Exception:
+        logger.exception("Failed to schedule warning email for user %s", getattr(user, "pk", "?"))
+
+
+def notify_appeal_received(appeal):
+    """Email the appellant confirming we have their appeal. Never raises."""
+    try:
+        appeal_id = getattr(appeal, 'pk', None)
+        if not appeal_id:
+            return
+        user = getattr(appeal, 'user', None)
+        user_id = getattr(user, 'pk', None)
+        if user_id:
+            username = getattr(user, 'username', None) or 'there'
+        else:
+            username = 'there'
+        email = (getattr(appeal, 'contact_email', '') or '').strip()
+        base_url = getattr(settings, 'BASE_URL', 'https://www.mybustimes.cc').rstrip('/')
+        try:
+            submitted = timezone.localtime(appeal.created_at).strftime('%d %b %Y, %H:%M %Z')
+        except Exception:
+            submitted = str(getattr(appeal, 'created_at', ''))
+        message = (
+            f'Hi {username},\n\n'
+            'We have received your MyBusTimes ban appeal '
+            f'(appeal #{appeal_id}, submitted {submitted}).\n\n'
+            'Our staff team will review it. You can check the status any time here:\n'
+            f'{base_url}/appeal/\n\n'
+            'Please do not submit another appeal while you wait - '
+            'it slows the review down.\n\n'
+            'You can also contact support@mybustimes.cc.\n\n'
+            '- The MyBusTimes Team\n'
+        )
+        subject = f'We have received your ban appeal (#{appeal_id})'
+        if user_id:
+            _schedule_user_email(user_id, subject, message)
+        elif email and '@' in email:
+            def _send():
+                try:
+                    _send_user_email(_SimpleUser(None, username, email), subject, message)
+                except Exception:
+                    logger.exception('Failed to send appeal receipt to %s', email)
+            try:
+                transaction.on_commit(_send)
+            except Exception:
+                _send()
+    except Exception:
+        logger.exception('Failed to schedule appeal receipt for appeal %s',
+                         getattr(appeal, 'pk', '?'))
+
+
+def notify_appeal_decision(appeal):
+    """Email the appellant with the approve/deny outcome. Never raises."""
+    try:
+        from .models import BanAppeal
+        appeal_id = getattr(appeal, 'pk', None)
+        if not appeal_id:
+            return
+        status = getattr(appeal, 'status', None)
+        if status not in (BanAppeal.STATUS_APPROVED, BanAppeal.STATUS_DENIED):
+            return
+        user = getattr(appeal, 'user', None)
+        user_id = getattr(user, 'pk', None)
+        username = (getattr(user, 'username', None) or 'there') if user_id else 'there'
+        note = (getattr(appeal, 'decision_note', '') or '').strip()
+        base_url = getattr(settings, 'BASE_URL', 'https://www.mybustimes.cc').rstrip('/')
+        if status == BanAppeal.STATUS_APPROVED:
+            subject = f'Your ban appeal was approved (#{appeal_id})'
+            message = (
+                f'Hi {username},\n\n'
+                'Good news - your MyBusTimes ban appeal '
+                f'(appeal #{appeal_id}) has been approved and your ban has been lifted.\n\n'
+                'You now have full access to the site again. '
+                'Please review the site rules to avoid further action.\n\n'
+                'If you have any questions, contact support@mybustimes.cc.\n\n'
+                '- The MyBusTimes Team\n'
+            )
+        else:
+            try:
+                submitted = timezone.localtime(appeal.created_at).strftime('%d %b %Y, %H:%M %Z')
+            except Exception:
+                submitted = str(getattr(appeal, 'created_at', ''))
+            ban = getattr(appeal, 'ban', None)
+            if ban is not None and getattr(ban, 'active', False):
+                ban_line = f'\n{_ban_expiry_line(getattr(ban, "expires_at", None))}\n'
+            else:
+                ban_line = ''
+            staff_note = f'\nStaff response: {note}\n' if note else ''
+            subject = f'Decision on your ban appeal (#{appeal_id})'
+            message = (
+                f'Hi {username},\n\n'
+                'Your MyBusTimes ban appeal '
+                f'(appeal #{appeal_id}, submitted {submitted}) has been reviewed '
+                'and we are keeping the ban in place.'
+                f'{ban_line}{staff_note}\n'
+                'If there are further circumstances you think staff should consider, '
+                'you may submit a new appeal here:\n'
+                f'{base_url}/appeal/\n\n'
+                'You can also contact support@mybustimes.cc.\n\n'
+                '- The MyBusTimes Team\n'
+            )
+        if user_id:
+            _schedule_user_email(user_id, subject, message)
+        else:
+            email = (getattr(appeal, 'contact_email', '') or '').strip()
+            if not email or '@' not in email:
+                return
+            def _send():
+                try:
+                    _send_user_email(_SimpleUser(None, username, email), subject, message)
+                except Exception:
+                    logger.exception('Failed to send appeal decision to %s', email)
+            try:
+                transaction.on_commit(_send)
+            except Exception:
+                _send()
+    except Exception:
+        logger.exception('Failed to schedule appeal decision for appeal %s',
+                         getattr(appeal, 'pk', '?'))
 
 
 def _expiry_from_days(days):
@@ -475,6 +716,10 @@ def ban_user(user, reason='', expires_at=None, actor=None, source='manual',
     except Exception:
         pass
     bump_version()
+    try:
+        _notify_site_ban(user, reason, expires_at, source)
+    except Exception:
+        pass
     return ban
 
 
@@ -772,25 +1017,66 @@ def add_warning(user, points=1, reason='', word=None, matched_text='',
             pass
     else:
         bump_version()
+    try:
+        _notify_warning(user, points, reason or matched_text or '', total, warning_threshold(), triggered)
+    except Exception:
+        pass
     return warning, triggered
 
 
 def clear_warnings(user, actor=None, reason=''):
-    from .models import Warning
+    """Mark all uncleared warnings as cleared (kept for history, never deleted).
+
+    Returns the number of warnings cleared. Also lifts any active
+    warning-triggered (source='warning') site bans for the user, since those
+    bans were derived from the warning points total - manual bans are left
+    untouched and must be unbanned explicitly.
+    """
+    from .models import Warning, Ban
     now = timezone.now()
-    qs = Warning.objects.filter(user=user, cleared=False)
-    count = 0
-    for w in list(qs):
-        w.cleared = True
-        w.cleared_at = now
-        w.cleared_by = actor
+    # Clear every uncleared warning (active or expired) so the "on record"
+    # count and the active-points total stay in sync. Records are marked
+    # cleared=True - never deleted - so the timeline keeps its history.
+    updated = Warning.objects.filter(user=user, cleared=False).update(
+        cleared=True, cleared_at=now, cleared_by=actor,
+    )
+    count = int(updated or 0)
+    lifted = 0
+    try:
+        auto_bans = list(Ban.objects.filter(
+            _active_filter(), kind=Ban.KIND_USER,
+            scope=Ban.SCOPE_SITE, user=user, source='warning',
+        ))
+        for ban in auto_bans:
+            ban.active = False
+            ban.lifted_at = now
+            ban.lifted_by = actor
+            ban.lift_reason = reason or 'Warnings cleared'
+            try:
+                ban.save(update_fields=['active', 'lifted_at', 'lifted_by', 'lift_reason'])
+                lifted += 1
+            except Exception:
+                pass
+        if lifted:
+            try:
+                _sync_user_flag(user)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    # Always resync the denormalised banned flag so a stale
+    # CustomUser.banned=True does not linger after its Ban rows are gone.
+    # _sync keeps manual bans intact (row still exists) and clears the flag
+    # only when no active site Ban remains.
+    if not lifted and count:
         try:
-            w.save(update_fields=['cleared', 'cleared_at', 'cleared_by'])
-            count += 1
+            _sync_user_flag(user)
         except Exception:
             pass
-    log_event(subject=user, actor=actor, action='warnings_cleared',
-              details=reason or f'{count} warning(s) cleared')
+    detail = reason or f'{count} warning(s) cleared'
+    if lifted:
+        detail = f'{detail} ({lifted} auto-ban(s) lifted)'
+    log_event(subject=user, actor=actor, action='warnings_cleared', details=detail)
     bump_version()
     return count
 
@@ -800,7 +1086,7 @@ _WORD_RULES_TIMEOUT = 300
 
 
 def get_word_rules():
-    """Cached {lower word: {scopes, points, ban_days}} — one cache GET."""
+    """Cached {lower word: {scopes, points, ban_days}} - one cache GET."""
     try:
         cached = cache.get(_WORD_RULES_CACHE_KEY)
     except Exception:
@@ -880,7 +1166,74 @@ def record_word_hit(user, word_text, scope='search', request=None, matched_text=
 
 
 # ---------------------------------------------------------------------------
-# Alt-account linking (admin-time only — never on page loads)
+# Ban appeals (in-site appeals submitted from /appeal/ while banned)
+# ---------------------------------------------------------------------------
+
+def decide_appeal(appeal, decision, actor=None, note=''):
+    """Approve or deny a ``BanAppeal``. Returns ``(ok, message)``.
+
+    Approving lifts the appellant's active site bans (and clears
+    warning-triggered warnings, like the warnings-cleared flow); denying
+    leaves the ban standing. Both outcomes are logged as moderation
+    events so they show up in Staff Logs and the user's timeline.
+    """
+    from .models import BanAppeal
+    if appeal is None or not appeal.is_pending:
+        return False, 'Appeal was already decided.'
+    decision = (decision or '').strip().lower()
+    if decision not in ('approved', 'denied'):
+        return False, 'Choose approve or deny.'
+    now = timezone.now()
+    note = (note or '').strip()[:2000]
+    appeal.decision_note = note
+    appeal.decided_by = actor
+    appeal.decided_at = now
+    if decision == 'approved':
+        appeal.status = BanAppeal.STATUS_APPROVED
+        lifted = 0
+        with transaction.atomic():
+            appeal.save(update_fields=['status', 'decision_note', 'decided_by', 'decided_at'])
+            if appeal.user is not None:
+                lifted = unban_user(appeal.user, actor=actor, reason=f'Appeal #{appeal.pk} approved')
+                try:
+                    clear_warnings(appeal.user, actor=actor, reason=f'Appeal #{appeal.pk} approved')
+                except Exception:
+                    pass
+            elif appeal.ban is not None:
+                ban = appeal.ban
+                if ban.active:
+                    ban.active = False
+                    ban.lifted_at = now
+                    ban.lifted_by = actor
+                    ban.lift_reason = f'Appeal #{appeal.pk} approved'
+                    ban.save(update_fields=['active', 'lifted_at', 'lifted_by', 'lift_reason'])
+                    lifted = 1
+                bump_version()
+        log_event(subject=appeal.user, actor=actor, action='appeal_approved',
+                  details=f'Appeal #{appeal.pk} approved. {note or ""}'.strip(),
+                  ban=appeal.ban, ip=appeal.ip_address,
+                  meta={'appeal_id': appeal.pk, 'bans_lifted': lifted})
+        try:
+            notify_appeal_decision(appeal)
+        except Exception:
+            pass
+        return True, f'Appeal #{appeal.pk} approved - ban lifted.'
+    appeal.status = BanAppeal.STATUS_DENIED
+    with transaction.atomic():
+        appeal.save(update_fields=['status', 'decision_note', 'decided_by', 'decided_at'])
+    log_event(subject=appeal.user, actor=actor, action='appeal_denied',
+              details=f'Appeal #{appeal.pk} denied. {note or ""}'.strip(),
+              ban=appeal.ban, ip=appeal.ip_address,
+              meta={'appeal_id': appeal.pk})
+    try:
+        notify_appeal_decision(appeal)
+    except Exception:
+        pass
+    return True, f'Appeal #{appeal.pk} denied - ban stands.'
+
+
+# ---------------------------------------------------------------------------
+# Alt-account linking (admin-time only - never on page loads)
 # ---------------------------------------------------------------------------
 
 def link_alt_pair(user_a, user_b, link_type, detail='', evidence=None, auto=True):
@@ -908,6 +1261,79 @@ def link_alt_pair(user_a, user_b, link_type, detail='', evidence=None, auto=True
         return None
 
 
+_TRAILING_NOISE_RE = re.compile(r'[._\-0-9]+$')
+
+
+def _handle_base(value):
+    """Lowercased handle with trailing digits/separators stripped.
+
+    ``'Kai1'`` -> ``'kai'``, ``'kai_02'`` -> ``'kai'``. Ban-evasion alts
+    are usually the same name plus a number.
+    """
+    return _TRAILING_NOISE_RE.sub('', (value or '').strip().lower())
+
+
+def _single_swap(a, b):
+    """True if b is a with one pair of adjacent characters transposed."""
+    if len(a) != len(b):
+        return False
+    diffs = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    return (
+        len(diffs) == 2
+        and diffs[1] == diffs[0] + 1
+        and a[diffs[0]] == b[diffs[1]]
+        and a[diffs[1]] == b[diffs[0]]
+    )
+
+
+def _levenshtein_within(a, b, max_dist):
+    """True if edit distance(a, b) <= max_dist (early exit, short strings).
+
+    A single adjacent transposition (kai/kia) counts as one edit.
+    """
+    if a == b:
+        return True
+    if max_dist >= 1 and _single_swap(a, b):
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > max_dist:
+        return False
+    if la == 0 or lb == 0:
+        return max(la, lb) <= max_dist
+    if la < lb:
+        a, b = b, a
+        la, lb = lb, la
+    prev = list(range(lb + 1))
+    for i in range(1, la + 1):
+        cur = [i] + [0] * lb
+        ai = a[i - 1]
+        row_min = cur[0]
+        for j in range(1, lb + 1):
+            cost = 0 if ai == b[j - 1] else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if cur[j] < row_min:
+                row_min = cur[j]
+        if row_min > max_dist:
+            return False
+        prev = cur
+    return prev[lb] <= max_dist
+
+
+def _similar_handles(a, b):
+    """Same stripped base (kai vs kai1) or a tiny typo (kai vs kia)."""
+    base_a, base_b = _handle_base(a), _handle_base(b)
+    if not base_a or not base_b:
+        return False
+    if base_a == base_b:
+        return True
+    # Short handles collide too easily (ab vs ac) - bases must match.
+    shortest = min(len(base_a), len(base_b))
+    if shortest < 3:
+        return False
+    max_dist = 1 if shortest < 5 else 2
+    return _levenshtein_within(base_a, base_b, max_dist)
+
+
 def find_alts(user, limit=20):
     """Find likely alt accounts. Called from admin views / signup checks only."""
     from django.contrib.auth import get_user_model
@@ -924,7 +1350,62 @@ def find_alts(user, limit=20):
             link_alt_pair(user, other, 'email', f'Same email: {user.email}',
                           {'email': user.email})
 
-    # 2. Shared IPs (current fields only — history table is huge, skip it).
+    # 1b. Similar email: same domain + same/similar local part
+    #     (kai@kaicoding.cc vs kai1@kaicoding.cc). Exact-match above misses
+    #     these. Prefix query keeps the candidate set small and bounded;
+    #     the fuzzy work happens in Python on <=50 rows.
+    if getattr(user, 'email', None) and '@' in (user.email or ''):
+        try:
+            _local, _domain = user.email.strip().rsplit('@', 1)
+            _domain = _domain.lower()
+            _core = _local.split('+')[0]
+            _base = _handle_base(_core)
+            if _domain and _base:
+                for other in User.objects.filter(
+                        email__istartswith=_base).exclude(pk=user.pk)[:50]:
+                    if len(found) >= limit:
+                        break
+                    _oemail = getattr(other, 'email', None) or ''
+                    if '@' not in _oemail:
+                        continue
+                    try:
+                        _olocal, _odomain = _oemail.strip().rsplit('@', 1)
+                    except ValueError:
+                        continue
+                    if _odomain.lower() != _domain:
+                        continue
+                    if not _similar_handles(_core, _olocal.split('+')[0]):
+                        continue
+                    detail = f'Similar email address ({_oemail})'
+                    found.append((other, 'email', detail, {'email': _oemail}))
+                    link_alt_pair(user, other, 'email',
+                                  f'Similar email: {_oemail}', {'email': _oemail})
+        except Exception:
+            pass
+
+    # 1c. Similar username (Kai vs kai1 - same base plus trailing digits,
+    #     or a 1-2 char typo). The AltLink 'username' type existed from the
+    #     initial migration but nothing ever created it - this was the gap.
+    _uname = getattr(user, 'username', None)
+    _ubase = _handle_base(_uname)
+    if _ubase and len(_ubase) >= 2:
+        try:
+            for other in User.objects.filter(
+                    username__istartswith=_ubase).exclude(pk=user.pk)[:50]:
+                if len(found) >= limit:
+                    break
+                _ouname = getattr(other, 'username', None)
+                if not _similar_handles(_uname, _ouname):
+                    continue
+                detail = f'Similar username ({_ouname})'
+                found.append((other, 'username', detail, {'username': _ouname}))
+                link_alt_pair(user, other, 'username',
+                              f'Similar username: {_ouname}',
+                              {'username': _ouname})
+        except Exception:
+            pass
+
+    # 2. Shared IPs (current fields only - history table is huge, skip it).
     ips = [v for v in (getattr(user, 'last_ip', None),
                        getattr(user, 'last_login_ip', None)) if v]
     if ips:
@@ -967,7 +1448,7 @@ def find_alts(user, limit=20):
         pass
 
     # 4. Banned user signing up again from a banned IP/device is the classic
-    #    ban-evasion shape — surface it explicitly.
+    #    ban-evasion shape - surface it explicitly.
     try:
         from .models import Ban
         if ips and Ban.objects.filter(
@@ -1014,7 +1495,7 @@ def _run_alt_check(user_id):
 
 
 # ---------------------------------------------------------------------------
-# Throttled activity recording (post-response only — never blocks rendering)
+# Throttled activity recording (post-response only - never blocks rendering)
 # ---------------------------------------------------------------------------
 
 def record_activity(request):
@@ -1119,13 +1600,18 @@ def _write_device_rows(request, fingerprint, ip):
 def user_timeline(user, limit=50):
     from .models import ModEvent
     return list(
-        ModEvent.objects.filter(subject=user).select_related('actor', 'ban', 'warning')[:limit]
+        ModEvent.objects.filter(subject=user).select_related(
+            'actor', 'ban', 'warning',
+            'ban__lifted_by', 'warning__cleared_by',
+        )[:limit]
     )
 
 
 def user_warnings(user, limit=50, include_cleared=True):
     from .models import Warning
-    qs = Warning.objects.filter(user=user).select_related('word', 'created_by')
+    qs = Warning.objects.filter(user=user).select_related(
+        'word', 'created_by', 'cleared_by', 'triggered_ban',
+    )
     if not include_cleared:
         qs = qs.filter(cleared=False)
     return list(qs[:limit])

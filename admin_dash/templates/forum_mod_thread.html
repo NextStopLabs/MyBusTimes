@@ -21,7 +21,7 @@
   </div>
 </div>
 
-<p class="sp-dim">Forum: {% if thread.forum %}{{ thread.forum.name }}{% else %}—{% endif %} · Discord: <code class="sp-code">{{ thread.discord_channel_id }}</code></p>
+<p class="sp-dim">Forum: {% if thread.forum %}{{ thread.forum.name }}{% else %}-{% endif %} · Discord: <code class="sp-code">{{ thread.discord_channel_id }}</code></p>
 
 {% if thread.discord_channel_id %}
 <p>

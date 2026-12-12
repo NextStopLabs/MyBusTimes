@@ -464,7 +464,7 @@ _stop_coords_cache = {}
 def _lookup_stop_position(trip, stop_key):
     """
     Find the lat/lng for a timetable stop by its key.
-    The key looks like 'Stop Name_idx_0' — we strip the '_idx_N' suffix
+    The key looks like 'Stop Name_idx_0' - we strip the '_idx_N' suffix
     to get the raw stop name, then match against routeStop.stops.
     """
     cache_key = (trip.trip_route_id, trip.trip_inbound, stop_key)

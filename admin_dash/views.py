@@ -67,19 +67,66 @@ def clear_feature_toggle_cache(feature_name=None):
         cache.delete(f'feature_toggle_state:{feature_name}')
 
 def has_permission(user, perm_name):
-    if user.is_superuser:
-        return True
+    from .permissions import has_perm as _has_perm
 
-    if not user.mbt_team:
-        return False  # no team, no perms
+    return _has_perm(user, perm_name)
 
-    team_perms = user.mbt_team.permissions.values_list('name', flat=True)
 
-    return perm_name in team_perms
+def staff_perm_names(user):
+    from .permissions import get_user_perm_names
+
+    return get_user_perm_names(user)
+
+
+USER_ACTION_TABS = ("user", "moderation", "alts")
+
+ACTION_TAB_MAP = {
+    "add_note": "user",
+    "warn_user": "moderation",
+    "clear_warnings": "moderation",
+    "refresh_alts": "alts",
+    "dismiss_alt": "alts",
+    "ban_device": "moderation",
+    "unban_device": "moderation",
+    "ban_user_devices": "moderation",
+    "ip_ban": "moderation",
+    "ip_unban": "moderation",
+    "ip_unban_all": "moderation",
+    "ban_user": "moderation",
+    "unban_user": "moderation",
+    "toggle_active": "moderation",
+    "update_feature_bans": "moderation",
+    "add_badge": "user",
+    "remove_badge": "user",
+    "toggle_badge_public": "user",
+    "save_admin_notes": "user",
+}
+
+# Old 8-tab names (?tab=timeline etc.) still map somewhere sensible.
+LEGACY_TAB_MAP = {
+    "timeline": "user",
+    "warnings": "user",
+    "linked": "alts",
+    "devices": "moderation",
+    "network": "moderation",
+    "actions": "moderation",
+    "activity": "user",
+    "profile": "user",
+}
+
+
+def _user_actions_url(user_id, action=None, requested_tab=None):
+    if requested_tab in USER_ACTION_TABS:
+        tab = requested_tab
+    elif requested_tab in LEGACY_TAB_MAP:
+        tab = LEGACY_TAB_MAP[requested_tab]
+    else:
+        tab = ACTION_TAB_MAP.get(action, "user")
+    return f"/admin/user/{user_id}/actions/?tab={tab}"
 
 @require_POST
 def gdpr_export_download(request, user_id):
-    if not request.user.is_superuser:
+    if not has_permission(request.user, 'user_data_export'):
         return HttpResponseForbidden()
 
     user = get_object_or_404(User, pk=user_id)
@@ -103,7 +150,7 @@ def gdpr_export_download(request, user_id):
 
 @require_POST
 def gdpr_export_email(request, user_id):
-    if not request.user.is_superuser:
+    if not has_permission(request.user, 'user_data_email'):
         return HttpResponseForbidden()
 
     user = get_object_or_404(User, pk=user_id)
@@ -244,13 +291,25 @@ def _apply_operator_filter(qs, model, operator):
 
 
 def user_activity_view(request):
+    """Staff Logs page - shows custom moderation logs (not django-simple-history).
+
+    Sources:
+      - events:   moderation.ModEvent (site/ip/device/feature bans + unbans,
+                  warnings, word hits, alt links, notes)
+      - bans:     moderation.Ban
+      - warnings: moderation.Warning
+    """
+    from django.core.paginator import Paginator
+    from moderation.models import Ban, Warning, ModEvent
+
     if not has_permission(request.user, 'user_view'):
         return redirect('/admin/permission-denied/')
 
     query_username = request.GET.get("username", "").strip()
-    query_operator = request.GET.get("operator", "").strip()
-    selected_model = request.GET.get("model", "").strip()
-    selected_scope = request.GET.get("scope", "model").strip().lower() or "model"
+    log_type = request.GET.get("type", "events").strip().lower() or "events"
+    if log_type not in ("events", "bans", "warnings"):
+        log_type = "events"
+    action = request.GET.get("action", "").strip()
     page_size = request.GET.get("page_size", "50").strip()
 
     try:
@@ -258,150 +317,178 @@ def user_activity_view(request):
     except (TypeError, ValueError):
         page_size = 50
 
-    print("QUERY username:", query_username, "operator:", query_operator, "scope:", selected_scope)
-
-    user = None
-    operator = None
-
-    operators = MBTOperator.objects.all().order_by("operator_name")
-    historical_models, model_lookup = _get_historical_model_choices()
-    selected_model_obj = model_lookup.get(selected_model)
-    selected_model_label = selected_model_obj._meta.verbose_name.title() if selected_model_obj else ""
-
-    if query_username:
-        try:
-            user = User.objects.get(username=query_username)
-            print("[USER FOUND]", user)
-        except User.DoesNotExist:
-            print("[NO USER FOUND]")
-            user = None
-
-    if query_operator:
-        try:
-            operator = MBTOperator.objects.get(id=query_operator)
-            print("[OPERATOR FOUND]", operator)
-        except MBTOperator.DoesNotExist:
-            print("[NO OPERATOR FOUND]")
-            operator = None
-
-    broad_scope_selected = selected_scope in {"user", "all"}
-    has_filters = bool(selected_model_obj or user or operator or broad_scope_selected)
-    page_obj = None
-    page_results = []
     query_string = request.GET.copy()
     query_string.pop("page", None)
     query_string = query_string.urlencode()
 
-    if has_filters:
-        if selected_model_obj:
-            hist_model = get_history_model_for_model(selected_model_obj)
-            qs = hist_model.objects.all().select_related("history_user")
+    # Choices for the filter dropdowns.
+    log_type_choices = (
+        ("events", "Moderation events"),
+        ("bans", "Bans"),
+        ("warnings", "Warnings"),
+    )
+    if log_type == "bans":
+        action_choices = [(k, lbl) for k, lbl in Ban.KIND_CHOICES]
+    elif log_type == "events":
+        action_choices = list(ModEvent.ACTION_CHOICES)
+    else:
+        action_choices = []
 
-            if user:
-                qs = qs.filter(history_user_id=user.id)
+    valid_actions = {v for v, _ in action_choices}
+    if action not in valid_actions:
+        action = ""
 
-            if operator:
-                filtered_qs = _apply_operator_filter(qs, selected_model_obj, operator)
-                if filtered_qs is None:
-                    qs = hist_model.objects.none()
-                else:
-                    qs = filtered_qs
+    page_obj = None
+    status_label = ""
 
-            qs = qs.order_by("-history_date", "-history_id")
-            paginator = Paginator(qs, page_size)
-            page_obj = paginator.get_page(request.GET.get('page', 1))
-            page_results = list(page_obj)
+    if log_type == "bans":
+        qs = Ban.objects.all().select_related("user", "created_by", "lifted_by")
+        can_view_ip = has_permission(request.user, 'ip_view')
+        if query_username:
+            if can_view_ip:
+                qs = qs.filter(
+                    Q(user__username__icontains=query_username)
+                    | Q(ip_address__icontains=query_username)
+                    | Q(fingerprint__icontains=query_username)
+                    | Q(reason__icontains=query_username)
+                )
+            else:
+                qs = qs.filter(
+                    Q(user__username__icontains=query_username)
+                    | Q(reason__icontains=query_username)
+                )
+        if action:
+            qs = qs.filter(kind=action)
+        qs = qs.order_by("-created_at")
+        paginator = Paginator(qs, page_size)
+        page_obj = paginator.get_page(request.GET.get("page", 1))
+        status_label = f"{paginator.count} ban(s)"
+        if query_username:
+            status_label += f" matching '{query_username}'"
 
-            for entry in page_results:
-                entry.model_name = selected_model_obj._meta.verbose_name.title()
-                obj_id = getattr(entry, selected_model_obj._meta.pk.attname, None)
-                entry.changes = get_changes(entry)
-                entry.change_count = len(entry.changes or [])
-                entry.history_url = f"/api-admin/{selected_model_obj._meta.app_label}/{selected_model_obj._meta.model_name}/{obj_id}/history/" if obj_id else None
-                entry.user_url = f"/api-admin/auth/user/{entry.history_user_id}/change/" if entry.history_user_id else None
-                entry.object_label = str(entry)
-        else:
-            if user:
-                selected_scope = "user"
+    elif log_type == "warnings":
+        qs = Warning.objects.all().select_related("user", "created_by", "word", "triggered_ban")
+        if query_username:
+            qs = qs.filter(
+                Q(user__username__icontains=query_username)
+                | Q(reason__icontains=query_username)
+                | Q(matched_text__icontains=query_username)
+            )
+        qs = qs.order_by("-created_at")
+        paginator = Paginator(qs, page_size)
+        page_obj = paginator.get_page(request.GET.get("page", 1))
+        status_label = f"{paginator.count} warning(s)"
+        if query_username:
+            status_label += f" matching '{query_username}'"
 
-            models_to_scan = []
-            for model in apps.get_models():
-                try:
-                    get_history_model_for_model(model)
-                except Exception:
-                    continue
-                models_to_scan.append(model)
+    else:
+        qs = ModEvent.objects.all().select_related("subject", "actor", "ban", "warning")
+        if query_username:
+            if has_permission(request.user, 'ip_view'):
+                qs = qs.filter(
+                    Q(subject__username__icontains=query_username)
+                    | Q(actor__username__icontains=query_username)
+                    | Q(details__icontains=query_username)
+                    | Q(ip_address__icontains=query_username)
+                )
+            else:
+                qs = qs.filter(
+                    Q(subject__username__icontains=query_username)
+                    | Q(actor__username__icontains=query_username)
+                    | Q(details__icontains=query_username)
+                )
+        if action:
+            qs = qs.filter(action=action)
+        qs = qs.order_by("-created_at")
+        paginator = Paginator(qs, page_size)
+        page_obj = paginator.get_page(request.GET.get("page", 1))
+        status_label = f"{paginator.count} event(s)"
+        if action:
+            status_label += f" · {action}"
+        if query_username:
+            status_label += f" matching '{query_username}'"
 
-            per_model_limit = 75 if selected_scope == "user" else 40
-
-            print("[STEP] Collecting history entries")
-            for model in models_to_scan:
-                try:
-                    hist_model = get_history_model_for_model(model)
-                except Exception:
-                    continue
-
-                qs = hist_model.objects.all().select_related("history_user")
-
-                if user:
-                    qs = qs.filter(history_user_id=user.id)
-
-                if operator:
-                    filtered_qs = _apply_operator_filter(qs, model, operator)
-                    if filtered_qs is None:
-                        continue
-                    qs = filtered_qs
-
-                rows = list(qs.order_by('-history_date', '-history_id')[:per_model_limit])
-                if rows:
-                    page_results.extend(rows)
-
-            page_results.sort(key=lambda x: x.history_date, reverse=True)
-            paginator = Paginator(page_results, page_size)
-            page_obj = paginator.get_page(request.GET.get('page', 1))
-
-            for entry in page_obj:
-                instance = getattr(entry, "instance", None)
-
-                if instance:
-                    entry.model_name = instance._meta.verbose_name.title()
-                    obj_id = instance.pk
-                    entry.history_url = f"/api-admin/{instance._meta.app_label}/{instance._meta.model_name}/{obj_id}/history/"
-                    entry.object_label = str(entry)
-                else:
-                    entry.model_name = entry._meta.model._meta.verbose_name.title()
-                    obj_id = getattr(entry, entry._meta.pk.name, None)
-                    entry.history_url = None
-                    entry.object_label = str(entry)
-
-                entry.changes = get_changes(entry)
-                entry.change_count = len(entry.changes or [])
-                entry.user_url = f"/api-admin/auth/user/{entry.history_user_id}/change/" if entry.history_user_id else None
-
-    status_label = "No filters selected"
-    if selected_model_obj:
-        status_label = f"Showing {selected_model_label} history"
-    elif selected_scope == "user" and user:
-        status_label = f"Showing activity for {user.username}"
-    elif selected_scope == "all":
-        status_label = "Showing cross-model activity"
+    # Best-effort exact user match for the header badge / suggestions.
+    selected_user = None
+    if query_username:
+        try:
+            selected_user = User.objects.get(username=query_username)
+        except User.DoesNotExist:
+            selected_user = User.objects.filter(username__icontains=query_username).first()
 
     return render(request, "user_activity.html", {
-        "selected_user": user,
-        "selected_operator": operator,
-        "selected_model": selected_model,
-        "selected_model_obj": selected_model_obj,
-        "selected_model_label": selected_model_label,
-        "selected_scope": selected_scope,
+        "selected_user": selected_user,
+        "query_username": query_username,
+        "log_type": log_type,
+        "log_type_choices": log_type_choices,
+        "action": action,
+        "action_choices": action_choices,
         "page_size": page_size,
         "query_string": query_string,
-        "status_label": status_label,
-        "has_filters": has_filters,
-        "operators": operators,
-        "historical_models": historical_models,
+        "status_label": status_label or "Moderation logs",
         "page_obj": page_obj,
-        "page_results": page_results,
+        "can_view_ip": has_permission(request.user, 'ip_view'),
+        # Kept for backwards-compat with old template refs (no longer used).
+        "selected_operator": None,
+        "operators": [],
+        "selected_model": "",
+        "selected_model_obj": None,
+        "selected_model_label": "",
+        "selected_scope": "",
+        "historical_models": [],
+        "has_filters": True,
+        "page_results": getattr(page_obj, "object_list", []),
     })
+
+@login_required(login_url='/admin/login/')
+def appeal_reviews_view(request):
+    """Staff Portal tab for reviewing in-site ban appeals.
+
+    Gated by the ``appeal_review`` permission (reserved for leadership).
+    Approving lifts the appellant's active site bans via the
+    shared ``moderation.services.decide_appeal`` helper.
+    """
+    if not has_permission(request.user, 'appeal_review'):
+        return redirect('/admin/permission-denied/')
+
+    from moderation.models import BanAppeal
+
+    if request.method == 'POST':
+        from moderation import services as _mod
+        appeal = get_object_or_404(
+            BanAppeal.objects.select_related('user', 'ban'),
+            pk=request.POST.get('appeal_id'),
+        )
+        decision = (request.POST.get('decision') or '').strip().lower()
+        note = (request.POST.get('decision_note') or '').strip()
+        try:
+            ok, message = _mod.decide_appeal(appeal, decision, actor=request.user, note=note)
+        except Exception:
+            logger.exception('Failed to decide appeal %s', appeal.pk)
+            messages.error(request, 'Something went wrong deciding the appeal.')
+            return redirect('appeal-reviews')
+        if ok:
+            messages.success(request, message)
+        else:
+            messages.error(request, message)
+        return redirect('appeal-reviews')
+
+    pending = list(
+        BanAppeal.objects.filter(status=BanAppeal.STATUS_PENDING)
+        .select_related('user', 'ban', 'decided_by')
+        .order_by('created_at')[:100]
+    )
+    decided = list(
+        BanAppeal.objects.exclude(status=BanAppeal.STATUS_PENDING)
+        .select_related('user', 'ban', 'decided_by')
+        .order_by('-decided_at', '-created_at')[:50]
+    )
+    return render(request, 'appeals.html', {
+        'pending': pending,
+        'decided': decided,
+        'can_view_ip': has_permission(request.user, 'ip_view'),
+    })
+
 
 @login_required(login_url='/admin/login/')
 def live_activity_view(request):
@@ -411,10 +498,12 @@ def live_activity_view(request):
     cutoff = timezone.now() - timedelta(minutes=15)
     active_users_qs = User.objects.filter(last_active__gte=cutoff, is_active=True).order_by('-last_active')
     active_users = list(active_users_qs[:500])  # limit to avoid huge pages
-    # attach masked_last_ip to each user for safe display in template
+    can_view_ip = has_permission(request.user, 'ip_view')
+    # attach masked_last_ip to each user for safe display in template.
+    # Without ip_view no IP (not even masked) is exposed.
     for u in active_users:
         last_ip = getattr(u, 'last_ip', None)
-        if last_ip:
+        if last_ip and can_view_ip:
             try:
                 parts = last_ip.split('.')
                 if len(parts) == 4:
@@ -430,6 +519,12 @@ def live_activity_view(request):
 
     recent_signups = User.objects.filter(date_joined__gte=timezone.now() - timedelta(hours=24)).order_by('-date_joined')[:100]
 
+    open_tickets = list(
+        Ticket.objects.filter(status='open')
+        .select_related('user', 'ticket_type')
+        .order_by('-created_at')[:100]
+    )
+
     # Active chats with member counts
     chat_member_counts = (
         Chat.objects
@@ -442,14 +537,18 @@ def live_activity_view(request):
         'active_users': active_users,
         'active_count': active_count,
         'recent_signups': recent_signups,
+        'open_tickets': open_tickets,
         'active_chats': chat_member_counts,
         'cutoff': cutoff,
+        'can_view_ip': can_view_ip,
     })
 
 @login_required(login_url='/admin/login/')
 def live_activity_api(request):
-    if not request.user.is_staff:
+    if not has_permission(request.user, 'user_view'):
         return JsonResponse({'error': 'permission_denied'}, status=403)
+
+    can_view_ip = has_permission(request.user, 'ip_view')
 
     cutoff = timezone.now() - timedelta(minutes=15)
     # Build base queryset and prefetch related fields to avoid per-user queries
@@ -467,12 +566,13 @@ def live_activity_api(request):
     recent_signups_qs = User.objects.filter(date_joined__gte=timezone.now() - timedelta(hours=24)).order_by('-date_joined')[:100]
     open_tickets_qs = (
         Ticket.objects.filter(status='open')
-        .select_related('user')
+        .select_related('user', 'ticket_type')
         .order_by('-created_at')[:100]
     )
 
     # Batch fetch banned IPs for the set of last_ip values to avoid N queries
-    last_ips = {u.last_ip for u in users_list if getattr(u, 'last_ip', None)}
+    # (only for staff allowed to see IPs).
+    last_ips = {u.last_ip for u in users_list if getattr(u, 'last_ip', None)} if can_view_ip else set()
     banned_qs = BannedIps.objects.filter(ip_address__in=last_ips).select_related('related_user') if last_ips else []
     ip_to_bans = {}
     for b in banned_qs:
@@ -481,7 +581,7 @@ def live_activity_api(request):
     active_users = []
     for u in users_list:
         last_ip = getattr(u, 'last_ip', None)
-        bans_for_ip = ip_to_bans.get(last_ip, []) if last_ip else []
+        bans_for_ip = ip_to_bans.get(last_ip, []) if last_ip and can_view_ip else []
         ip_bans_list = [
             {
                 'ip_address': b.ip_address,
@@ -490,14 +590,14 @@ def live_activity_api(request):
                 'banned_at': getattr(b, 'banned_at', None).isoformat() if getattr(b, 'banned_at', None) else None,
             }
             for b in bans_for_ip
-        ]
+        ] if can_view_ip else []
 
         ip_bans_exist = bool(bans_for_ip)
         ip_bans_for_user = any((getattr(b, 'related_user_id', None) == u.id) for b in bans_for_ip)
         ip_flag = ip_bans_exist and (not getattr(u, 'banned', False) or not ip_bans_for_user)
 
-        # compute masked IP once
-        if last_ip:
+        # compute masked IP once (only for staff with ip_view)
+        if last_ip and can_view_ip:
             try:
                 parts = last_ip.split('.')
                 masked_ip = f"{parts[0]}.{parts[1]}.xxx.xxx" if len(parts) == 4 else last_ip
@@ -514,7 +614,7 @@ def live_activity_api(request):
             'username': u.username,
             'email': u.email,
             'last_active': u.last_active.isoformat() if u.last_active else None,
-            'last_ip': last_ip,
+            'last_ip': last_ip if can_view_ip else None,
             'masked_last_ip': masked_ip,
             'is_staff': u.is_staff,
             'is_active': u.is_active,
@@ -522,7 +622,7 @@ def live_activity_api(request):
             'banned': getattr(u, 'banned', False),
             'badges': badges,
             'team': (u.mbt_team.name if getattr(u, 'mbt_team', None) else None),
-            'ip_flag': ip_flag,
+            'ip_flag': ip_flag if can_view_ip else False,
             'ip_bans': ip_bans_list,
         })
 
@@ -534,7 +634,8 @@ def live_activity_api(request):
     open_tickets = [
         {
             'id': t.id,
-            'title': getattr(t, 'title', f"Ticket #{t.id}"),
+            'title': f"Ticket #{t.id}" + (f" · {t.ticket_type.type_name}" if getattr(t, 'ticket_type', None) else ""),
+            'ticket_type': getattr(t.ticket_type, 'type_name', None) if getattr(t, 'ticket_type_id', None) else None,
             'user': (t.user.username if t.user else t.sender_email) if hasattr(t, 'user') else None,
             'created_at': t.created_at.isoformat() if t.created_at else None,
             'priority': getattr(t, 'priority', None),
@@ -558,15 +659,21 @@ def user_search_api(request):
 
     q = request.GET.get('q', '').strip()
     results = []
+    can_view_ip = has_permission(request.user, 'ip_view')
     if q:
-        # allow searching by username, email, or IP address
-        qs = User.objects.filter(
-            Q(username__icontains=q) | Q(email__icontains=q) | Q(last_ip__icontains=q)
-        ).order_by('username')[:200]
+        # allow searching by username, email, and - only with ip_view - IP address
+        if can_view_ip:
+            qs = User.objects.filter(
+                Q(username__icontains=q) | Q(email__icontains=q) | Q(last_ip__icontains=q)
+            ).order_by('username')[:200]
+        else:
+            qs = User.objects.filter(
+                Q(username__icontains=q) | Q(email__icontains=q)
+            ).order_by('username')[:200]
         for u in qs:
             masked_ip = None
             last_ip = getattr(u, 'last_ip', None)
-            if last_ip:
+            if last_ip and can_view_ip:
                 # mask IPv4/IPv6 for safe display
                 if ':' in last_ip:
                     parts = last_ip.split(':')
@@ -582,7 +689,7 @@ def user_search_api(request):
                 'username': u.username,
                 'email': getattr(u, 'email', None),
                 'last_active': u.last_active.isoformat() if getattr(u, 'last_active', None) else None,
-                'last_ip': last_ip,
+                'last_ip': last_ip if can_view_ip else None,
                 'masked_last_ip': masked_ip,
                 'is_staff': bool(getattr(u, 'is_staff', False)),
                 'banned': bool(getattr(u, 'banned', False)),
@@ -603,6 +710,13 @@ def user_actions_view(request, user_id):
 
     target = get_object_or_404(User, id=user_id)
 
+    can_ban = has_permission(request.user, 'user_ban')
+    can_unban = has_permission(request.user, 'user_unban')
+    can_view_ip = has_permission(request.user, 'ip_view')
+    can_ip_ban = has_permission(request.user, 'ip_ban')
+    can_ip_unban = has_permission(request.user, 'ip_unban')
+    can_review_appeals = has_permission(request.user, 'appeal_review')
+    can_edit_user = has_permission(request.user, 'user_edit')
     # Data for UI
     badges = target.badges.all()
     all_badges = badge.objects.all()
@@ -623,8 +737,8 @@ def user_actions_view(request, user_id):
         stripe_sub = StripeSubscription.objects.filter(user=target).last()
     except Exception:
         stripe_sub = None
-    # Banned IPs related to this user (prepare masked IPs for display)
-    raw_banned_ips = BannedIps.objects.filter(related_user=target).order_by('-banned_at')
+    # Banned IPs related to this user. Hidden entirely without ip_view.
+    raw_banned_ips = BannedIps.objects.filter(related_user=target).order_by('-banned_at') if can_view_ip else []
     banned_ips = []
     for b in raw_banned_ips:
         ip_addr = getattr(b, 'ip_address', None)
@@ -705,18 +819,24 @@ def user_actions_view(request, user_id):
 
     if request.method == "POST":
         action = request.POST.get("action")
-        # toggle active/inactive
+        # toggle active/inactive: deactivating needs user_ban, reactivating needs user_unban
         if action == "toggle_active":
+            if target.is_active and not can_ban:
+                return redirect('/admin/permission-denied/')
+            if not target.is_active and not can_unban:
+                return redirect('/admin/permission-denied/')
             target.is_active = not target.is_active
             target.save()
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
 
         # Normal account ban (sets user.banned and banned_date/reason)
         if action == "ban_user":
+            if not can_ban:
+                return redirect('/admin/permission-denied/')
             # Prevent admins from banning their own account
             if request.user.id == target.id:
                 messages.error(request, "You cannot ban your own account.")
-                return redirect(f"/admin/user/{user_id}/actions/")
+                return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
             reason = request.POST.get("ban_reason", "").strip() or None
             until = request.POST.get("ban_until")
             duration_days = request.POST.get("ban_duration_days")
@@ -744,15 +864,19 @@ def user_actions_view(request, user_id):
                 target.banned_date = until_dt
                 target.save()
                 moderation.invalidate_user_ban_cache(target)
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
 
         # IP ban: ban last_ip (timed if ban_until/ban_duration_days given,
         # else permanent) and set user as banned to match.
+        # Works without ip_view: the address itself is never rendered, the
+        # ban is placed server-side from target.last_ip.
         if action == "ip_ban":
+            if not can_ip_ban:
+                return redirect('/admin/permission-denied/')
             # Prevent admins from IP-banning their own account
             if request.user.id == target.id:
                 messages.error(request, "You cannot IP-ban your own account.")
-                return redirect(f"/admin/user/{user_id}/actions/")
+                return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
             reason = request.POST.get("ban_reason", "").strip() or None
             last_ip = getattr(target, "last_ip", None)
             until = request.POST.get("ban_until")
@@ -802,7 +926,7 @@ def user_actions_view(request, user_id):
                 target.banned_date = far_future
                 target.save()
                 moderation.invalidate_user_ban_cache(target)
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Device ban: create a DeviceBan record for given fingerprint
         if action == "ban_device":
             if not has_permission(request.user, 'user_ban'):
@@ -829,7 +953,7 @@ def user_actions_view(request, user_id):
                     except Exception:
                         # ignore unexpected errors
                         pass
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Device ban every known device linked to this user
         if action == "ban_user_devices":
             if not has_permission(request.user, 'user_ban'):
@@ -841,10 +965,10 @@ def user_actions_view(request, user_id):
                                       actor=request.user, source="manual")
             except Exception:
                 moderation.create_device_bans_for_user(target, reason=reason)
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Unban device: mark DeviceBan.active=False for given fingerprint
         if action == "unban_device":
-            if not has_permission(request.user, 'user_ban'):
+            if not has_permission(request.user, 'user_unban'):
                 return redirect('/admin/permission-denied/')
             fingerprint = request.POST.get('fingerprint')
             if fingerprint:
@@ -857,10 +981,10 @@ def user_actions_view(request, user_id):
                         moderation.invalidate_device_ban_cache(fingerprint)
                     except Exception:
                         pass
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Unban user: clear banned flag and ban metadata
         if action == "unban_user":
-            if not has_permission(request.user, 'user_ban'):
+            if not has_permission(request.user, 'user_unban'):
                 return redirect('/admin/permission-denied/')
             try:
                 from moderation import services as _mod
@@ -874,15 +998,25 @@ def user_actions_view(request, user_id):
                     moderation.invalidate_user_ban_cache(target)
                 except Exception:
                     pass
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
 
         if action == "update_feature_bans":
-            if not has_permission(request.user, 'user_ban'):
-                return redirect('/admin/permission-denied/')
             if request.user.id == target.id:
                 messages.error(request, "You cannot change feature bans on your own account.")
-                return redirect(f"/admin/user/{user_id}/actions/")
+                return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
             ban_type_ids = request.POST.getlist('banned_from')
+            try:
+                new_ids = {int(i) for i in ban_type_ids if str(i).strip()}
+            except (TypeError, ValueError):
+                new_ids = set()
+            added = new_ids - active_ban_type_ids
+            removed = active_ban_type_ids - new_ids
+            if added and not has_permission(request.user, 'user_ban'):
+                return redirect('/admin/permission-denied/')
+            if removed and not has_permission(request.user, 'user_unban'):
+                return redirect('/admin/permission-denied/')
+            if not added and not removed and not (has_permission(request.user, 'user_ban') or has_permission(request.user, 'user_unban')):
+                return redirect('/admin/permission-denied/')
             try:
                 from moderation import services as _mod
                 names = list(BanType.objects.filter(id__in=ban_type_ids).values_list('name', flat=True))
@@ -890,11 +1024,11 @@ def user_actions_view(request, user_id):
             except Exception:
                 target.banned_from.set(BanType.objects.filter(id__in=ban_type_ids))
             messages.success(request, "Feature bans updated.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
 
         # Unban a single IP ban entry (by ban id)
         if action == "ip_unban":
-            if not has_permission(request.user, 'user_ban'):
+            if not has_permission(request.user, 'ip_unban'):
                 return redirect('/admin/permission-denied/')
             ban_id = request.POST.get('ban_id')
             try:
@@ -908,11 +1042,11 @@ def user_actions_view(request, user_id):
                         moderation.invalidate_ip_ban_cache(ip)
             except Exception:
                 pass
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
 
         # Unban all IPs related to this user
         if action == "ip_unban_all":
-            if not has_permission(request.user, 'user_ban'):
+            if not has_permission(request.user, 'ip_unban'):
                 return redirect('/admin/permission-denied/')
             try:
                 from moderation import services as _mod
@@ -927,7 +1061,7 @@ def user_actions_view(request, user_id):
                 moderation.invalidate_ip_ban_cache(*ips)
             except Exception:
                 pass
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # --- Unified moderation: warnings, notes, alt links -------------------
         # Issue warning points (auto-bans on threshold)
         if action == "warn_user":
@@ -946,10 +1080,10 @@ def user_actions_view(request, user_id):
                     messages.success(request, f"Warning issued (+{points}).")
             except Exception:
                 messages.error(request, "Failed to issue warning.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Clear all active warnings
         if action == "clear_warnings":
-            if not has_permission(request.user, 'user_ban'):
+            if not has_permission(request.user, 'user_unban'):
                 return redirect('/admin/permission-denied/')
             try:
                 from moderation import services as _mod
@@ -957,7 +1091,7 @@ def user_actions_view(request, user_id):
                 messages.success(request, f"Cleared {count} warning(s).")
             except Exception:
                 messages.error(request, "Failed to clear warnings.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Add a timeline note
         if action == "add_note":
             if not has_permission(request.user, 'user_edit'):
@@ -971,7 +1105,7 @@ def user_actions_view(request, user_id):
                     messages.success(request, "Note added to moderation timeline.")
             except Exception:
                 messages.error(request, "Failed to add note.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Re-scan for linked (alt) accounts
         if action == "refresh_alts":
             if not has_permission(request.user, 'user_view'):
@@ -982,10 +1116,10 @@ def user_actions_view(request, user_id):
                 messages.success(request, f"Alt scan complete: {len(found)} candidate(s).")
             except Exception:
                 messages.error(request, "Alt scan failed.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Dismiss a linked-account entry
         if action == "dismiss_alt":
-            if not has_permission(request.user, 'user_ban'):
+            if not (has_permission(request.user, 'user_ban') or has_permission(request.user, 'user_unban')):
                 return redirect('/admin/permission-denied/')
             try:
                 from moderation.models import AltLink
@@ -998,7 +1132,7 @@ def user_actions_view(request, user_id):
                                    details=f"Dismissed alt link {link_id}")
             except Exception:
                 pass
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Save admin notes
         if action == "save_admin_notes":
             if not has_permission(request.user, 'user_edit'):
@@ -1010,7 +1144,7 @@ def user_actions_view(request, user_id):
                 messages.success(request, "Admin notes updated.")
             except Exception:
                 messages.error(request, "Failed to update admin notes.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
 
         # Add badge to user
         if action == "add_badge":
@@ -1025,7 +1159,7 @@ def user_actions_view(request, user_id):
                         messages.success(request, f"Badge '{b.badge_name}' added.")
             except Exception:
                 messages.error(request, "Failed to add badge.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
 
         # Remove badge from user
         if action == "remove_badge":
@@ -1040,7 +1174,7 @@ def user_actions_view(request, user_id):
                         messages.success(request, f"Badge '{b.badge_name}' removed.")
             except Exception:
                 messages.error(request, "Failed to remove badge.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
 
         if action == "toggle_badge_public":
             if not has_permission(request.user, 'user_edit'):
@@ -1056,7 +1190,7 @@ def user_actions_view(request, user_id):
                         messages.success(request, f"Badge '{b.badge_name}' is now {visibility}.")
             except Exception:
                 messages.error(request, "Failed to update badge visibility.")
-            return redirect(f"/admin/user/{user_id}/actions/")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         
     print("badges:", badges)
     print("tickets:", tickets)
@@ -1064,9 +1198,10 @@ def user_actions_view(request, user_id):
     print("forum_messages:", forum_messages)
 
     admin_change_url = f"/api-admin/{target._meta.app_label}/{target._meta.model_name}/{target.pk}/change/"
-    # Prepare a masked IP for display (avoid template-side method calls)
+    # Prepare a masked IP for display (avoid template-side method calls).
+    # Without ip_view, expose nothing - not even a masked value.
     last_ip = getattr(target, 'last_ip', None)
-    if last_ip:
+    if last_ip and can_view_ip:
         try:
             parts = last_ip.split('.')
             if len(parts) == 4:
@@ -1082,7 +1217,8 @@ def user_actions_view(request, user_id):
         devices = Device.objects.filter(usages__user=target).distinct().order_by('-last_seen')
     except Exception:
         devices = Device.objects.filter(last_user=target).order_by('-last_seen')[:50]
-    # Attach ban info to each device instance for template
+    # Attach ban info to each device instance for template.
+    # Device IPs are only exposed to staff with ip_view.
     try:
         devices = list(devices)
         active_bans = {
@@ -1096,27 +1232,45 @@ def user_actions_view(request, user_id):
             db = active_bans.get(d.fingerprint)
             d.is_banned = bool(db)
             d.ban_reason = db.reason if db else None
+            if not can_view_ip and hasattr(d, 'last_ip'):
+                d.last_ip = None
     except Exception:
         pass
     # --- Unified moderation context (single-user queries only) ---------------
     mod_warnings = []
     mod_warning_points = 0
     mod_threshold = 3
+    mod_active_warning_count = 0
     mod_events = []
     mod_alts = []
     mod_active_bans = []
+    mod_appeals = []
     try:
         from moderation import services as _mod
         mod_warnings = _mod.user_warnings(target, limit=50)
         mod_warning_points = _mod.active_warning_points(target)
         mod_threshold = _mod.warning_threshold()
+        mod_active_warning_count = sum(1 for w in mod_warnings if w.is_active)
         mod_events = _mod.user_timeline(target, limit=50)
         mod_alts = _mod.user_alt_links(target, limit=20)
         mod_active_bans = _mod.user_active_bans(target)
+        if can_review_appeals:
+            try:
+                from moderation.models import BanAppeal
+                mod_appeals = list(BanAppeal.objects.filter(user=target).order_by('-created_at')[:10])
+            except Exception:
+                mod_appeals = []
+        else:
+            mod_appeals = []
     except Exception:
         pass
+    active_tab = request.GET.get("tab", "user")
+    if active_tab not in USER_ACTION_TABS:
+        active_tab = LEGACY_TAB_MAP.get(active_tab, "user")
     return render(request, "user_actions.html", {
         "target": target,
+        "active_tab": active_tab,
+        "user_action_tabs": USER_ACTION_TABS,
         "admin_change_url": admin_change_url,
         "badges": badges,
         "all_badges": all_badges,
@@ -1131,16 +1285,24 @@ def user_actions_view(request, user_id):
         "mod_warnings": mod_warnings,
         "mod_warning_points": mod_warning_points,
         "mod_threshold": mod_threshold,
+        "mod_active_warning_count": mod_active_warning_count,
         "mod_events": mod_events,
         "mod_alts": mod_alts,
         "mod_active_bans": mod_active_bans,
+        "mod_appeals": mod_appeals,
+        "can_ban": can_ban,
+        "can_unban": can_unban,
+        "can_view_ip": can_view_ip,
+        "can_ip_ban": can_ip_ban,
+        "can_ip_unban": can_ip_unban,
+        "can_review_appeals": can_review_appeals,
+        "can_edit_user": can_edit_user,
+        "can_export_data": has_permission(request.user, 'user_data_export'),
+        "can_email_data": has_permission(request.user, 'user_data_email'),
     })
 
 
 def ban_user(request, user_id):
-    if not has_permission(request.user, 'user_ban'):
-        return redirect('/admin/permission-denied/')
-    
     user = CustomUser.objects.get(id=user_id)
 
     # Prevent banning your own account via this endpoint
@@ -1149,6 +1311,8 @@ def ban_user(request, user_id):
         return redirect('/admin/users-management/')
 
     if user.banned == True:
+        if not has_permission(request.user, 'user_unban'):
+            return redirect('/admin/permission-denied/')
         try:
             from moderation import services as _mod
             _mod.unban_user(user, actor=request.user, reason="Toggled via quick ban")
@@ -1157,6 +1321,9 @@ def ban_user(request, user_id):
             user.save()
             moderation.invalidate_user_ban_cache(user)
         return redirect("/admin/users-management/")
+
+    if not has_permission(request.user, 'user_ban'):
+        return redirect('/admin/permission-denied/')
 
     try:
         from moderation import services as _mod
@@ -1207,7 +1374,7 @@ def submit_ban_user(request, user_id):
     return redirect('/admin/users-management/')
 
 def submit_ip_ban_user(request, user_id):
-    if not has_permission(request.user, 'user_ban'):
+    if not has_permission(request.user, 'ip_ban'):
         return redirect('/admin/permission-denied/')
 
     user = CustomUser.objects.get(id=user_id)
@@ -1313,14 +1480,89 @@ def dashboard_view(request):
     user_joins_per_day = get_user_joins_per_day(period)
 
     user_count = CustomUser.objects.count()
-    cutoff = timezone.now() - timedelta(minutes=15)
+    now = timezone.now()
+    cutoff = now - timedelta(minutes=15)
     active_user_count = User.objects.filter(last_active__gte=cutoff, is_active=True).count()
+    signups_today = User.objects.filter(date_joined__date=now.date()).count()
+
+    # Queues needing review, gated by permission so staff only see their own work.
+    queues = []
+    if has_permission(request.user, 'applications_view'):
+        pending_apps = Application.objects.filter(status='pending').order_by('created_at')
+        app_count = pending_apps.count()
+        queues.append({
+            'label': 'pending applications',
+            'count': app_count,
+            'url': reverse('applications-management'),
+            'oldest': pending_apps.first().created_at if app_count else None,
+        })
+    if has_permission(request.user, 'vehicle_view'):
+        vehicle_count = vehicleType.objects.filter(hidden=False, active=False).count()
+        queues.append({
+            'label': 'pending vehicles',
+            'count': vehicle_count,
+            'url': reverse('vehicle-approver'),
+            'oldest': None,
+        })
+    if has_permission(request.user, 'livery_view'):
+        livery_count = liverie.objects.filter(published=False, declined=False).count()
+        queues.append({
+            'label': 'pending liveries',
+            'count': livery_count,
+            'url': reverse('livery-approver'),
+            'oldest': None,
+        })
+    if has_permission(request.user, 'appeal_review'):
+        from moderation.models import BanAppeal
+        pending_appeals = BanAppeal.objects.filter(status=BanAppeal.STATUS_PENDING).order_by('created_at')
+        appeal_count = pending_appeals.count()
+        queues.append({
+            'label': 'pending ban appeals',
+            'count': appeal_count,
+            'url': reverse('appeal-reviews'),
+            'oldest': pending_appeals.first().created_at if appeal_count else None,
+        })
+
+    open_tickets = []
+    open_ticket_count = 0
+    if has_permission(request.user, 'admin_dash'):
+        open_ticket_count = Ticket.objects.filter(status='open').count()
+        open_tickets = list(
+            Ticket.objects.filter(status='open')
+            .select_related('user')
+            .order_by('-created_at')[:5]
+        )
+
+    from moderation.models import Warning, Ban
+    day_ago = now - timedelta(hours=24)
+    warning_count = Warning.objects.filter(created_at__gte=day_ago).count()
+    recent_warnings = list(
+        Warning.objects.filter(created_at__gte=day_ago)
+        .select_related('user', 'created_by')
+        .order_by('-created_at')[:10]
+    )
+    ban_count = Ban.objects.filter(created_at__gte=day_ago).count()
+    recent_bans = list(
+        Ban.objects.filter(created_at__gte=day_ago)
+        .select_related('user', 'created_by')
+        .order_by('-created_at')[:10]
+    )
 
     return render(request, 'dashboard.html', {
         'user_count': user_count,
         'active_user_count': active_user_count,
+        'signups_today': signups_today,
         'user_joins_per_day': json.dumps(user_joins_per_day),
         'current_period': period,
+        'queues': queues,
+        'queues_total': sum(q['count'] for q in queues),
+        'open_tickets': open_tickets,
+        'open_ticket_count': open_ticket_count,
+        'recent_warnings': recent_warnings,
+        'warning_count': warning_count,
+        'recent_bans': recent_bans,
+        'ban_count': ban_count,
+        'can_view_ip': has_permission(request.user, 'ip_view'),
     })
 @login_required(login_url='/admin/login/')
 def ads_view(request):
@@ -1859,18 +2101,41 @@ def users_view(request):
         return redirect('/admin/permission-denied/')
 
     search_query = request.GET.get('search', '')
+    standing = request.GET.get('standing', 'all')
     sort_by = request.GET.get('sort', 'join_date')  # default sort
     order = request.GET.get('order', 'desc')  # 'asc' or 'desc'
 
     users_list = CustomUser.objects.all()
 
     if search_query:
-        users_list = users_list.filter(
-            Q(username__icontains=search_query) |
-            Q(email__icontains=search_query)
-        )
+        if has_permission(request.user, 'ip_view'):
+            users_list = users_list.filter(
+                Q(username__icontains=search_query) |
+                Q(email__icontains=search_query) |
+                Q(last_ip__icontains=search_query)
+            )
+        else:
+            users_list = users_list.filter(
+                Q(username__icontains=search_query) |
+                Q(email__icontains=search_query)
+            )
 
-    if sort_by in ['username', 'email', 'join_date']:
+    if standing == 'banned':
+        users_list = users_list.filter(banned=True)
+    elif standing == 'inactive':
+        users_list = users_list.filter(is_active=False)
+    elif standing == 'staff':
+        users_list = users_list.filter(is_staff=True)
+    elif standing == 'flagged':
+        from moderation.models import Warning
+        flagged_ids = (
+            Warning.objects.filter(cleared=False)
+            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+            .values_list('user_id', flat=True)
+        )
+        users_list = users_list.filter(id__in=flagged_ids)
+
+    if sort_by in ['username', 'email', 'join_date', 'last_active']:
         if order == 'desc':
             sort_by = '-' + sort_by
         users_list = users_list.order_by(sort_by)
@@ -1879,14 +2144,30 @@ def users_view(request):
     page_number = request.GET.get("page")
     users = paginator.get_page(page_number)
 
-    sortable_fields = ['username', 'email', 'join_date']
+    # Attach active warning points for this page in a single query.
+    from django.db.models import Sum
+    from moderation.models import Warning
+    page_ids = [u.id for u in users]
+    points_by_user = dict(
+        Warning.objects.filter(user_id__in=page_ids, cleared=False)
+        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+        .values('user_id')
+        .annotate(pts=Sum('points'))
+        .values_list('user_id', 'pts')
+    )
+    for u in users:
+        u.warning_points = points_by_user.get(u.id, 0)
+
+    sortable_fields = ['username', 'join_date', 'last_active']
 
     context = {
         'users': users,
         'search_query': search_query,
+        'standing': standing,
         'current_sort': sort_by.lstrip('-'),
         'current_order': order,
         'sortable_fields': sortable_fields,
+        'can_view_ip': has_permission(request.user, 'ip_view'),
     }
 
     return render(request, 'users.html', context)
@@ -2115,6 +2396,7 @@ def publish_livery(request, livery_id):
     checkDuplicate = liverie.objects.filter(name=livery.name).exclude(id=livery_id).exclude(declined=True).exists()
     if not checkDuplicate or force == True:
         livery.published = True
+        livery.declined = False
         livery.aproved_by = request.user
         livery.save()
         return redirect('/admin/livery-management/pending/?page=' + str(page_number))
@@ -2188,6 +2470,7 @@ def delete_livery(request, livery_id):
         return render(request, 'dupe_livery.html', {'livery': livery, 'other_liveries': other_liveries})
 
     livery.declined = True
+    livery.published = False
     livery.save()
     return redirect(f'/admin/livery-management/pending/?page={page_number}')
 
@@ -2322,6 +2605,196 @@ def application_detail(request, application_id):
         "application": application,
         "answers": application.question_answers or {}
     })
+
+
+# ---------------------------------------------------------------------------
+# Roles (MBTTeam) management
+# ---------------------------------------------------------------------------
+
+def _require_role_manage(request):
+    if not request.user.is_authenticated:
+        return redirect('/admin/login/')
+    if not has_permission(request.user, 'role_manage'):
+        return redirect('/admin/permission-denied/')
+    return None
+
+
+@login_required(login_url='/admin/login/')
+def roles_view(request):
+    denied = _require_role_manage(request)
+    if denied:
+        return denied
+    from main.models import MBTTeam
+    from .permissions import ensure_staff_permissions, grouped_permissions
+
+    ensure_staff_permissions()
+    teams = list(
+        MBTTeam.objects.all().prefetch_related('permissions', 'team_members').order_by('name')
+    )
+    return render(request, 'roles.html', {
+        'teams': teams,
+        'grouped': grouped_permissions(),
+    })
+
+
+@login_required(login_url='/admin/login/')
+def role_detail_view(request, team_id):
+    denied = _require_role_manage(request)
+    if denied:
+        return denied
+    from main.models import MBTTeam, MBTAdminPermission
+    from .permissions import ensure_staff_permissions, grouped_permissions, get_user_perm_names
+
+    ensure_staff_permissions()
+    team = get_object_or_404(MBTTeam.objects.prefetch_related('permissions'), pk=team_id)
+    team_perm_names = set(team.permissions.values_list('name', flat=True))
+
+    if request.method == 'POST':
+        action = request.POST.get('action', 'save_perms')
+
+        if action == 'save_perms':
+            wanted = set(request.POST.getlist('permissions'))
+            # Non-superusers can only grant perms they themselves hold
+            # (prevents privilege escalation).
+            if not request.user.is_superuser:
+                own = get_user_perm_names(request.user)
+                illegal = wanted - own
+                if illegal:
+                    messages.error(
+                        request,
+                        f"You can't grant permissions you don't have: {', '.join(sorted(illegal))}.",
+                    )
+                    return redirect('role-detail', team_id=team.id)
+            # Prevent removing role_manage from your own role (lockout guard).
+            if (not request.user.is_superuser and 'role_manage' in team_perm_names
+                    and 'role_manage' not in wanted
+                    and getattr(request.user, 'mbt_team_id', None) == team.id):
+                messages.error(request, "You can't remove role management from your own role.")
+                return redirect('role-detail', team_id=team.id)
+            new_name = (request.POST.get('name') or '').strip()
+            if new_name and new_name != team.name:
+                if MBTTeam.objects.filter(name=new_name).exclude(pk=team.pk).exists():
+                    messages.error(request, f"A role named '{new_name}' already exists.")
+                    return redirect('role-detail', team_id=team.id)
+                team.name = new_name
+                team.save(update_fields=['name'])
+            valid = MBTAdminPermission.objects.filter(name__in=wanted)
+            team.permissions.set(valid)
+            messages.success(request, f"Role '{team.name}' updated ({valid.count()} permission(s)).")
+            return redirect('role-detail', team_id=team.id)
+
+        if action == 'add_member':
+            username = (request.POST.get('username') or '').strip()
+            if not username:
+                messages.error(request, "Enter a username to add.")
+                return redirect('role-detail', team_id=team.id)
+            try:
+                member = CustomUser.objects.get(username=username)
+            except CustomUser.DoesNotExist:
+                messages.error(request, f"No user found with username '{username}'.")
+                return redirect('role-detail', team_id=team.id)
+            if not request.user.is_superuser:
+                own = get_user_perm_names(request.user)
+                if not set(team_perm_names) <= own:
+                    messages.error(request, "You can't assign members to a role with permissions you don't have.")
+                    return redirect('role-detail', team_id=team.id)
+            member.mbt_team = team
+            member.save(update_fields=['mbt_team'])
+            messages.success(request, f"{member.username} added to '{team.name}'.")
+            return redirect('role-detail', team_id=team.id)
+
+        if action == 'remove_member':
+            member_id = request.POST.get('user_id')
+            try:
+                member = CustomUser.objects.get(pk=member_id, mbt_team=team)
+            except (CustomUser.DoesNotExist, TypeError, ValueError):
+                messages.error(request, "Member not found in this role.")
+                return redirect('role-detail', team_id=team.id)
+            if member.pk == request.user.pk:
+                messages.error(request, "You can't remove yourself from your own role. Ask another admin.")
+                return redirect('role-detail', team_id=team.id)
+            member.mbt_team = None
+            member.save(update_fields=['mbt_team'])
+            messages.success(request, f"{member.username} removed from '{team.name}'.")
+            return redirect('role-detail', team_id=team.id)
+
+    members = list(CustomUser.objects.filter(mbt_team=team).order_by('username')[:500])
+    member_count_total = CustomUser.objects.filter(mbt_team=team).count()
+    search_username = request.GET.get('member_search', '').strip()
+    search_results = []
+    if search_username:
+        search_results = list(
+            CustomUser.objects.filter(username__icontains=search_username).order_by('username')[:10]
+        )
+    return render(request, 'role_detail.html', {
+        'team': team,
+        'team_perm_names': team_perm_names,
+        'grouped': grouped_permissions(),
+        'members': members,
+        'member_count_total': member_count_total,
+        'search_username': search_username,
+        'search_results': search_results,
+    })
+
+
+@login_required(login_url='/admin/login/')
+def role_create_view(request):
+    denied = _require_role_manage(request)
+    if denied:
+        return denied
+    from main.models import MBTTeam, MBTAdminPermission
+    from .permissions import ensure_staff_permissions, grouped_permissions, get_user_perm_names
+
+    ensure_staff_permissions()
+    if request.method == 'POST':
+        name = (request.POST.get('name') or '').strip()
+        wanted = set(request.POST.getlist('permissions'))
+        if not name:
+            messages.error(request, "Role needs a name (e.g. Mod, Mod Manager, Leadership).")
+            return redirect('roles')
+        if MBTTeam.objects.filter(name=name).exists():
+            messages.error(request, f"A role named '{name}' already exists.")
+            return redirect('roles')
+        if not request.user.is_superuser:
+            own = get_user_perm_names(request.user)
+            illegal = wanted - own
+            if illegal:
+                messages.error(request, f"You can't grant permissions you don't have: {', '.join(sorted(illegal))}.")
+                return redirect('roles')
+        team = MBTTeam.objects.create(name=name)
+        team.permissions.set(MBTAdminPermission.objects.filter(name__in=wanted))
+        messages.success(request, f"Role '{name}' created.")
+        return redirect('role-detail', team_id=team.id)
+    return render(request, 'role_form.html', {
+        'grouped': grouped_permissions(),
+        'selected': set(),
+    })
+
+
+@login_required(login_url='/admin/login/')
+def role_delete_view(request, team_id):
+    denied = _require_role_manage(request)
+    if denied:
+        return denied
+    from main.models import MBTTeam
+
+    team = get_object_or_404(MBTTeam, pk=team_id)
+    if request.method != 'POST':
+        return redirect('role-detail', team_id=team.id)
+    if getattr(request.user, 'mbt_team_id', None) == team.id:
+        messages.error(request, "You can't delete your own role.")
+        return redirect('role-detail', team_id=team.id)
+    member_count = CustomUser.objects.filter(mbt_team=team).count()
+    if member_count:
+        messages.error(
+            request,
+            f"Move or remove the {member_count} member(s) from '{team.name}' before deleting it.",
+        )
+        return redirect('role-detail', team_id=team.id)
+    name = team.name
+    team.delete()
+    messages.success(request, f"Role '{name}' deleted.")
+    return redirect('roles')
 
 @login_required(login_url='/admin/login/')
 def flip_livery(request):    

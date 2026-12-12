@@ -22,9 +22,11 @@ from . import services
 # Never pay even a cache lookup for these.
 SKIP_PREFIXES = ('/static/', '/media/', '/favicon.ico', '/robots.txt', '/ads.txt')
 # Banned users can still reach these (otherwise they can never log out or
-# read how to appeal).
-ALLOW_WHEN_BANNED_PREFIXES = ('/help/', '/account/logout/', '/account/login/')
+# read how to appeal). All HTTP methods are allowed here.
+ALLOW_WHEN_BANNED_PREFIXES = ('/help/', '/appeal/', '/account/logout/', '/account/login/', '/rules/')
 API_PREFIXES = ('/api/', '/api-admin/')
+# Safe (read-only) methods banned users may still use site-wide.
+SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS')
 
 _feature_rules = None
 
@@ -63,24 +65,39 @@ class ModerationMiddleware(MiddlewareMixin):
 
         user = getattr(request, 'user', None)
         user_id = getattr(user, 'pk', None) if user and getattr(user, 'is_authenticated', False) else None
-        if user and getattr(user, 'is_superuser', False):
-            # Superusers are never blocked; still expose an empty status.
-            request.moderation = dict(services.EMPTY_STATUS)
-            return None
+        is_superuser = bool(user and getattr(user, 'is_superuser', False))
 
         ip = services.get_storage_ip(request)
         fps = services.get_device_fps(request)
         status = services.get_status(user_id=user_id, ip=ip, fps=fps)
         request.moderation = status
         request.moderation_ip = ip
+        # Exposed for templates/JS so every page can render the top banner
+        # and disable write UI. Defaults to False, set True below.
+        request.banned_readonly = False
+
+        if is_superuser:
+            # Staff/superusers still see the "you are banned" banner (status
+            # above is exposed to templates) but are never blocked, so an
+            # admin can always reach /admin/ to lift a mistaken ban.
+            # They keep full write access.
+            return None
 
         if status.get('banned'):
             for prefix in ALLOW_WHEN_BANNED_PREFIXES:
                 if path.startswith(prefix):
                     return None
+            # Read-only mode: safe methods may browse the site (with a
+            # banner), unsafe methods (POST/PUT/PATCH/DELETE) are blocked.
+            if request.method in SAFE_METHODS:
+                request.banned_readonly = True
+                return None
+            request.banned_readonly = True
             if path.startswith(API_PREFIXES):
                 return JsonResponse(
-                    {'error': 'banned', 'reasons': status.get('reasons') or []},
+                    {'error': 'banned',
+                     'read_only': True,
+                     'reasons': status.get('reasons') or []},
                     status=403,
                 )
             return render(request, 'moderation/banned.html', {'moderation': status}, status=403)

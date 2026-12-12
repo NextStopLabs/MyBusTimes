@@ -80,4 +80,4 @@ class Command(BaseCommand):
 
             self.stdout.write(self.style.SUCCESS(f"Updated {len(selected)} UC vehicles to for_sale=True"))
         else:
-            self.stdout.write(f"UC fleet has {uc_for_sale_count} vehicles for sale — no update needed.")
+            self.stdout.write(f"UC fleet has {uc_for_sale_count} vehicles for sale - no update needed.")

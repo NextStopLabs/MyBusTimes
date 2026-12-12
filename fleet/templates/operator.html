@@ -135,7 +135,7 @@
       <div class="transfer-vehicle">
         <div class="transfer-vehicle-main">
           <div class="transfer-vehicle-topline">
-            {{ v.fleet_number|default:"—" }} - {{ v.reg|default:"—" }}
+            {{ v.fleet_number|default:"-" }} - {{ v.reg|default:"-" }}
           </div>
           <div class="transfer-vehicle-subline">
             {% if v.livery or v.colour %}
@@ -157,10 +157,10 @@
       </div>
       <div class="tv-detail">
         <div class="tv-detail-grid">
-          <div><strong>Length:</strong> {{ v.length|default:"—" }}</div>
-          <div><strong>Engine:</strong> {{ v.engine|default:"—" }}</div>
-          <div><strong>Gearbox:</strong> {{ v.gearbox|default:"—" }}</div>
-          <div><strong>Doors:</strong> {{ v.door_amount|default:"—" }}</div>
+          <div><strong>Length:</strong> {{ v.length|default:"-" }}</div>
+          <div><strong>Engine:</strong> {{ v.engine|default:"-" }}</div>
+          <div><strong>Gearbox:</strong> {{ v.gearbox|default:"-" }}</div>
+          <div><strong>Doors:</strong> {{ v.door_amount|default:"-" }}</div>
         </div>
       </div>
       {% endfor %}

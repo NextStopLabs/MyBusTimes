@@ -1,0 +1,66 @@
+{% extends 'mbtbase.html' %}
+
+{% block title %}Ban appeals{% endblock %}
+
+{% block content %}
+<h1>Ban appeals</h1>
+<p><a href="{% url 'ban-appeal' %}">&larr; Back to appeal page</a></p>
+
+<h2>Pending ({{ pending|length }})</h2>
+{% if pending %}
+<table style="width:100%;border-collapse:collapse;">
+  <thead>
+    <tr style="text-align:left;border-bottom:2px solid #e5e7eb;">
+      <th style="padding:8px;">#</th>
+      <th style="padding:8px;">User</th>
+      <th style="padding:8px;">Ban reason</th>
+      <th style="padding:8px;">Appeal</th>
+      <th style="padding:8px;">Submitted</th>
+      <th style="padding:8px;">Decide</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for a in pending %}
+    <tr style="border-bottom:1px solid #e5e7eb;vertical-align:top;">
+      <td style="padding:8px;">{{ a.pk }}</td>
+      <td style="padding:8px;">
+        {% if a.user %}{{ a.user.username }} ({{ a.user.pk }}){% else %}anon{% endif %}
+        {% if a.contact_email %}<br><small>{{ a.contact_email }}</small>{% endif %}
+        {% if a.ip_address %}<br><small>{{ a.ip_address }}</small>{% endif %}
+      </td>
+      <td style="padding:8px;"><small>{{ a.ban_reason_snapshot|default:"-" }}</small></td>
+      <td style="padding:8px;max-width:320px;">{{ a.message|linebreaksbr }}</td>
+      <td style="padding:8px;"><small>{{ a.created_at|date:'d M Y H:i' }}</small></td>
+      <td style="padding:8px;">
+        <form method="post" action="{% url 'ban-appeal-decide' a.pk %}">
+          {% csrf_token %}
+          <input type="text" name="decision_note" placeholder="Note to user (optional)" style="width:160px;margin-bottom:6px;">
+          <br>
+          <button type="submit" name="decision" value="approved" style="background:#065f46;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer;">Approve &amp; unban</button>
+          <button type="submit" name="decision" value="denied" style="background:#b91c1c;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer;margin-top:6px;">Deny</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No pending appeals.</p>
+{% endif %}
+
+<h2>Recently decided</h2>
+{% if decided %}
+<ul>
+  {% for a in decided %}
+  <li>
+    <strong>#{{ a.pk }}</strong> - {{ a.get_status_display }}
+    ({% if a.user %}{{ a.user.username }}{% else %}{{ a.contact_email|default:"anon" }}{% endif %},
+    decided {{ a.decided_at|date:'d M Y H:i' }}{% if a.decided_by %} by {{ a.decided_by.username }}{% endif %})
+    {% if a.decision_note %}<br><small>Note: {{ a.decision_note }}</small>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>No decided appeals yet.</p>
+{% endif %}
+{% endblock %}

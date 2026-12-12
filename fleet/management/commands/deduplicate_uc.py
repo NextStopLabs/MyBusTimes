@@ -91,6 +91,6 @@ class Command(BaseCommand):
 
         self.stdout.write(
             self.style.SUCCESS(
-                f"UC dedupe complete — Before: {before_count}, After: {after_count}, Removed: {removed}"
+                f"UC dedupe complete - Before: {before_count}, After: {after_count}, Removed: {removed}"
             )
         )

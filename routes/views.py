@@ -823,7 +823,7 @@ def get_trip_times(request):
         times_data = {}
         for i, start_time in enumerate(start_times):
             end_time = end_times[i] if i < len(end_times) else None
-            label = f"{start_time} — {start_stop_name} ➝ {end_stop_name}"
+            label = f"{start_time} - {start_stop_name} ➝ {end_stop_name}"
             times_data[start_time] = {
                 "label": label,
                 "start_time": start_time,

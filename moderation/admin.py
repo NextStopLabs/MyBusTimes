@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import AltLink, Ban, ModEvent, Warning
+from .models import AltLink, Ban, BanAppeal, ModEvent, Warning
 
 
 @admin.register(Ban)
@@ -42,3 +42,15 @@ class AltLinkAdmin(admin.ModelAdmin):
     list_filter = ('link_type', 'dismissed', 'auto_created')
     search_fields = ('user__username', 'linked_user__username', 'detail')
     raw_id_fields = ('user', 'linked_user')
+
+
+@admin.register(BanAppeal)
+class BanAppealAdmin(admin.ModelAdmin):
+    list_display = ('id', 'user', 'contact_email', 'status', 'created_at',
+                    'decided_by', 'decided_at')
+    list_filter = ('status', 'created_at')
+    search_fields = ('user__username', 'contact_email', 'message',
+                     'ban_reason_snapshot', 'ip_address')
+    raw_id_fields = ('user', 'ban', 'decided_by')
+    readonly_fields = ('created_at', 'decided_at')
+    date_hierarchy = 'created_at'

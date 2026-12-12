@@ -957,7 +957,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
   // ── 3. Form Validation ─────────────────────────────────────────────────────
   fleetForm.addEventListener('submit', function (event) {
-    // Always prevent default first — we re-submit only if valid
+    // Always prevent default first - we re-submit only if valid
     event.preventDefault();
 
     if (saveCooldownEndsAt && Date.now() < saveCooldownEndsAt) {
@@ -1017,7 +1017,7 @@ document.addEventListener('DOMContentLoaded', function () {
       return;
     }
 
-    // All good — submit for real
+    // All good - submit for real
     startSaveCooldown(60);
     fleetForm.submit();
   });
@@ -1185,7 +1185,7 @@ document.addEventListener('DOMContentLoaded', function () {
       }
 
       if (!generatedReg) {
-        alert("Cannot generate enough registrations — legal suffix range exceeded.");
+        alert("Cannot generate enough registrations - legal suffix range exceeded.");
         return;
       }
 

@@ -53,7 +53,7 @@ class ticketFilter(django_filters.FilterSet):
 
 class operatorsFilter(django_filters.FilterSet):
     game = django_filters.CharFilter(method='filter_game')
-    user = django_filters.NumberFilter(method='filter_user')  # <— new
+    user = django_filters.NumberFilter(method='filter_user')  # <- new
 
     class Meta:
         model = MBTOperator

@@ -55,7 +55,7 @@ class TripForm(forms.ModelForm):
                 trip_times = tt.stop_times[start_stop]["times"]
 
                 self.fields['start_time_choice'].choices = [
-                    (t, f"{t} — {start_stop} ➝ {end_stop}") for t in trip_times
+                    (t, f"{t} - {start_stop} ➝ {end_stop}") for t in trip_times
                 ]
 
                 # Optional: auto-select value when editing existing trip
@@ -95,11 +95,11 @@ class TripForm(forms.ModelForm):
                 try:
                     return timezone.make_aware(dt, timezone.get_current_timezone())
                 except timezone.AmbiguousTimeError:
-                    # Ambiguous (fold) — prefer the later fold
+                    # Ambiguous (fold) - prefer the later fold
                     dt = dt.replace(fold=1)
                     return timezone.make_aware(dt, timezone.get_current_timezone())
                 except timezone.NonExistentTimeError:
-                    # Non-existent time (clock jumps forward) — nudge forward by 1 hour
+                    # Non-existent time (clock jumps forward) - nudge forward by 1 hour
                     dt = dt + timedelta(hours=1)
                     return timezone.make_aware(dt, timezone.get_current_timezone())
 

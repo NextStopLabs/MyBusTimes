@@ -3,7 +3,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Banned — MyBusTimes</title>
+<title>Banned - MyBusTimes</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 body{font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
@@ -16,14 +16,14 @@ a{color:#0b5ed7}
 </head>
 <body>
 <div class="card">
-<h1>⛔ You are banned</h1>
-<p class="muted">This {{ moderation.permanent|yesno:"ban is permanent,ban expires" }}{% if moderation.expires_at and not moderation.permanent %}: {{ moderation.expires_at }}{% endif %}.</p>
+<h1>You are banned - read-only mode</h1>
+<p class="muted">This {{ moderation.permanent|yesno:"ban is permanent,ban expires" }}{% if moderation.expires_at and not moderation.permanent %}: {{ moderation.expires_at }}{% endif %}. You can browse the site, but posting, editing and other changes are blocked while banned.</p>
 {% if moderation.reasons %}
 <div class="reason">
 {% for r in moderation.reasons %}<div>{{ r }}</div>{% endfor %}
 </div>
 {% endif %}
-<p class="muted">If you think this is a mistake, please use the <a href="/help/">help page</a> to appeal.</p>
+<p class="muted">If you think this is a mistake, please use the <a href="/appeal/">appeal page</a> to appeal.</p>
 </div>
 </body>
 </html>

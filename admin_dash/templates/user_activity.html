@@ -6,117 +6,121 @@
 <div class="sp-topbar">
   <div>
     <p class="sp-crumbs"><a href="/">Home</a> › Staff</p>
-    <h1 class="sp-title">Activity logs</h1>
-  </div>
-  <div class="sp-topbar-actions">
-    <span class="sp-badge">{{ status_label }}</span>
-    {% if selected_model_obj %}<span class="sp-badge">{{ selected_model_label }}</span>{% elif selected_model %}<span class="sp-badge">{{ selected_model }}</span>{% endif %}
-    {% if selected_user %}<span class="sp-badge">{{ selected_user.username }}</span>{% endif %}
-    {% if selected_operator %}<span class="sp-badge">{{ selected_operator.operator_name }}</span>{% endif %}
+    <h1 class="sp-title">Moderation logs</h1>
   </div>
 </div>
 
-<div class="sp-grid" style="grid-template-columns:minmax(16rem,22rem) minmax(0,1fr);">
-  <div class="sp-card">
-    <h2>Filters</h2>
-    <form method="get" action="" id="logFilters">
-      <div class="sp-field">
-        <span>User</span>
-        <input id="username" type="text" name="username" class="sp-input" placeholder="Username, email, or IP" value="{{ selected_user.username|default:'' }}" autocomplete="off" />
-        <div id="userSuggestions" style="display:grid;gap:.4rem;margin-top:.4rem;" hidden></div>
-      </div>
-      <div class="sp-field">
-        <span>Operator</span>
-        <select id="operator" name="operator" class="sp-select">
-          <option value="">All operators</option>
-          {% for item in operators %}
-          <option value="{{ item.id }}" {% if selected_operator and selected_operator.id == item.id %}selected{% endif %}>{{ item.operator_name }}</option>
-          {% endfor %}
-        </select>
-      </div>
-      <div class="sp-field">
-        <span>Model</span>
-        <select id="model" name="model" class="sp-select">
-          <option value="">All models</option>
-          {% for model_value, model_label in historical_models %}
-          <option value="{{ model_value }}" {% if selected_model == model_value %}selected{% endif %}>{{ model_label }}</option>
-          {% endfor %}
-        </select>
-      </div>
-      <div class="sp-field">
-        <span>Scope</span>
-        <select id="scope" name="scope" class="sp-select">
-          <option value="model" {% if selected_scope == 'model' %}selected{% endif %}>Selected model</option>
-          <option value="user" {% if selected_scope == 'user' %}selected{% endif %}>All models for user</option>
-          <option value="all" {% if selected_scope == 'all' %}selected{% endif %}>Cross-model activity</option>
-        </select>
-      </div>
-      <div class="sp-field">
-        <span>Rows per page</span>
-        <select id="page_size" name="page_size" class="sp-select">
-          <option value="25" {% if page_size == 25 %}selected{% endif %}>25</option>
-          <option value="50" {% if page_size == 50 %}selected{% endif %}>50</option>
-          <option value="75" {% if page_size == 75 %}selected{% endif %}>75</option>
-          <option value="100" {% if page_size == 100 %}selected{% endif %}>100</option>
-        </select>
-      </div>
-      <div class="sp-form-row">
-        <button type="submit" class="sp-btn sp-btn-primary">Apply</button>
-        <button type="button" id="clearFilters" class="sp-btn">Reset</button>
-      </div>
-    </form>
+<form method="get" class="sp-toolbar" id="logFilters">
+  <div style="position:relative;flex:1 1 16rem;min-width:12rem;">
+    <input id="username" type="text" name="username" class="sp-input" style="width:100%;" placeholder="{% if can_view_ip %}Search username, IP or text{% else %}Search username or text{% endif %}" value="{{ query_username|default:'' }}" autocomplete="off" />
+    <div id="userSuggestions" style="position:absolute;top:100%;left:0;right:0;display:grid;gap:.4rem;margin-top:.4rem;z-index:20;" hidden></div>
   </div>
+  {% if action_choices %}
+  <select id="action" name="action" class="sp-select" title="{% if log_type == 'bans' %}Kind{% else %}Action{% endif %}">
+    <option value="">{% if log_type == 'bans' %}All kinds{% else %}All actions{% endif %}</option>
+    {% for v, lbl in action_choices %}
+    <option value="{{ v }}" {% if action == v %}selected{% endif %}>{{ lbl }}</option>
+    {% endfor %}
+  </select>
+  {% endif %}
+  <select id="page_size" name="page_size" class="sp-select" title="Rows per page">
+    <option value="25" {% if page_size == 25 %}selected{% endif %}>25 / page</option>
+    <option value="50" {% if page_size == 50 %}selected{% endif %}>50 / page</option>
+    <option value="75" {% if page_size == 75 %}selected{% endif %}>75 / page</option>
+    <option value="100" {% if page_size == 100 %}selected{% endif %}>100 / page</option>
+  </select>
+  <input type="hidden" name="type" value="{{ log_type }}" />
+  <button type="submit" class="sp-btn sp-btn-primary">Search</button>
+</form>
 
-  <div class="sp-card">
-    <h2>Results{% if page_obj %} <span class="sp-dim">· {{ page_obj.start_index }}–{{ page_obj.end_index }} of {{ page_obj.paginator.count }} · page {{ page_obj.number }}/{{ page_obj.paginator.num_pages }}</span>{% endif %}</h2>
-    {% if page_obj and page_obj.object_list %}
-    <div class="sp-table-wrap">
-      <table class="sp-table">
-        <thead>
-          <tr><th>Date</th><th>Action</th><th>Model</th><th>Actor</th><th>Entry</th><th>Changes</th></tr>
-        </thead>
-        <tbody>
-          {% for entry in page_obj %}
-          <tr>
-            <td><strong>{{ entry.history_date|date:"Y-m-d" }}</strong><span class="sp-sub">{{ entry.history_date|date:"H:i:s" }}</span></td>
-            <td>
-              {% if entry.history_type == "+" %}<span class="sp-badge sp-badge-ok">Created</span>
-              {% elif entry.history_type == "-" %}<span class="sp-badge sp-badge-danger">Deleted</span>
-              {% else %}<span class="sp-badge">Updated</span>{% endif %}
-            </td>
-            <td>{{ entry.model_name }}</td>
-            <td>{% if entry.user_url %}<a href="{{ entry.user_url }}">{{ entry.history_user }}</a>{% else %}{{ entry.history_user|default:"Deleted user" }}{% endif %}</td>
-            <td>{% if entry.history_url %}<a href="{{ entry.history_url }}">{{ entry.object_label|default:entry }}</a>{% else %}{{ entry.object_label|default:entry }}{% endif %}</td>
-            <td>
-              {% if entry.changes %}
-              <details class="sp-details">
-                <summary>{{ entry.change_count }} changed field{{ entry.change_count|pluralize }}</summary>
-                <ul>
-                  {% for field, old, new in entry.changes %}
-                  <li><strong>{{ field }}</strong>: "{{ old }}" → "{{ new }}"</li>
-                  {% endfor %}
-                </ul>
-              </details>
-              {% else %}<span class="sp-dim">—</span>{% endif %}
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <div class="sp-pagination">
-      {% if page_obj.has_previous %}
-      <a class="sp-btn sp-btn-sm" href="?{% if query_string %}{{ query_string }}&{% endif %}page={{ page_obj.previous_page_number }}">Previous</a>
-      {% endif %}
-      {% if page_obj.has_next %}
-      <a class="sp-btn sp-btn-sm" href="?{% if query_string %}{{ query_string }}&{% endif %}page={{ page_obj.next_page_number }}">Next</a>
-      {% endif %}
-    </div>
-    {% else %}
-    <div class="sp-empty">No log entries loaded yet.</div>
-    {% endif %}
-  </div>
+<div class="sp-tabs">
+  {% for v, lbl in log_type_choices %}
+  {% if log_type == v %}<a aria-current="page">{{ lbl }}</a>{% else %}<a href="?username={{ query_username|urlencode }}&type={{ v }}&action=&page_size={{ page_size }}">{{ lbl }}</a>{% endif %}
+  {% endfor %}
 </div>
+
+{% if page_obj and page_obj.object_list %}
+<div class="sp-table-wrap">
+  {% if log_type == 'bans' %}
+  <table class="sp-table">
+    <thead>
+      <tr><th>Date</th><th>Kind</th><th>Target</th><th>Reason</th><th>By</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      {% for b in page_obj %}
+      <tr>
+        <td><strong>{{ b.created_at|date:"Y-m-d" }}</strong><span class="sp-sub">{{ b.created_at|date:"H:i:s" }}</span></td>
+        <td>
+          <span class="sp-badge sp-badge-danger">{{ b.get_kind_display }}</span>
+          <span class="sp-sub">{{ b.get_scope_display }}{% if b.feature %} · {{ b.feature }}{% endif %} · {{ b.source }}</span>
+        </td>
+        <td>
+          {% if b.user %}<a href="/admin/user/{{ b.user.id }}/actions/">{{ b.user.username }}</a>{% endif %}
+          {% if can_view_ip and b.ip_address %}<span class="sp-sub">{{ b.ip_address }}</span>{% endif %}
+          {% if b.fingerprint %}<span class="sp-sub"><code class="sp-code">{{ b.fingerprint|slice:":12" }}…</code></span>{% endif %}
+        </td>
+        <td>{{ b.reason|default:"-"|truncatechars:120 }}</td>
+        <td>{{ b.created_by|default:"-" }}</td>
+        <td>
+          {% if b.active %}<span class="sp-badge sp-badge-danger">Active</span>{% else %}<span class="sp-badge">Lifted</span>{% endif %}
+          {% if b.expires_at %}<span class="sp-sub">until {{ b.expires_at|date:"Y-m-d H:i" }}</span>{% elif b.is_permanent %}<span class="sp-sub">permanent</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% elif log_type == 'warnings' %}
+  <table class="sp-table">
+    <thead>
+      <tr><th>Date</th><th>User</th><th>Points</th><th>Reason</th><th>By</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      {% for w in page_obj %}
+      <tr>
+        <td><strong>{{ w.created_at|date:"Y-m-d" }}</strong><span class="sp-sub">{{ w.created_at|date:"H:i:s" }}</span></td>
+        <td><a href="/admin/user/{{ w.user.id }}/actions/">{{ w.user.username }}</a></td>
+        <td><span class="sp-badge sp-badge-warn">+{{ w.points }}</span></td>
+        <td>{{ w.reason|default:"Warning"|truncatechars:120 }}{% if w.matched_text %}<span class="sp-sub">“{{ w.matched_text|truncatechars:80 }}”</span>{% endif %}{% if w.word %}<span class="sp-sub">{{ w.word.word }}</span>{% endif %}</td>
+        <td>{{ w.created_by|default:"auto" }}</td>
+        <td>{% if w.cleared %}<span class="sp-badge">Cleared</span>{% else %}<span class="sp-badge sp-badge-warn">Active</span>{% endif %}{% if w.triggered_ban %}<span class="sp-sub">→ ban</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <table class="sp-table">
+    <thead>
+      <tr><th>Date</th><th>Action</th><th>Subject</th><th>Actor</th><th>Details</th></tr>
+    </thead>
+    <tbody>
+      {% for e in page_obj %}
+      <tr>
+        <td><strong>{{ e.created_at|date:"Y-m-d" }}</strong><span class="sp-sub">{{ e.created_at|date:"H:i:s" }}</span></td>
+        <td><span class="sp-badge">{{ e.get_action_display }}</span></td>
+        <td>{% if e.subject %}<a href="/admin/user/{{ e.subject.id }}/actions/">{{ e.subject.username }}</a>{% elif e.ip_address and can_view_ip %}{{ e.ip_address }}{% else %}<span class="sp-dim">-</span>{% endif %}</td>
+        <td>{% if e.actor %}{{ e.actor.username }}{% else %}<span class="sp-dim">auto</span>{% endif %}</td>
+        <td>{{ e.details|default:"-"|truncatechars:160 }}{% if e.ban %}<span class="sp-sub">ban #{{ e.ban.id }}</span>{% endif %}{% if e.warning %}<span class="sp-sub">warning #{{ e.warning.id }}</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+<div class="sp-pagination">
+  {% if page_obj.has_previous %}
+  <a class="sp-btn sp-btn-sm" href="?{% if query_string %}{{ query_string }}&{% endif %}page=1">First</a>
+  <a class="sp-btn sp-btn-sm" href="?{% if query_string %}{{ query_string }}&{% endif %}page={{ page_obj.previous_page_number }}">Previous</a>
+  {% endif %}
+  <span class="sp-dim">{{ status_label }} · Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+  {% if page_obj.has_next %}
+  <a class="sp-btn sp-btn-sm" href="?{% if query_string %}{{ query_string }}&{% endif %}page={{ page_obj.next_page_number }}">Next</a>
+  <a class="sp-btn sp-btn-sm" href="?{% if query_string %}{{ query_string }}&{% endif %}page={{ page_obj.paginator.num_pages }}">Last</a>
+  {% endif %}
+</div>
+{% else %}
+<div class="sp-empty">No log entries found.</div>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}
@@ -158,12 +162,10 @@ document.addEventListener('DOMContentLoaded', function(){
   document.addEventListener('click', e => {
     if(!suggestions.contains(e.target) && e.target !== usernameInput) suggestions.hidden = true;
   });
-  for(const id of ['scope','model','operator','page_size']){
+  for(const id of ['action','page_size']){
     const el = document.getElementById(id);
     if(el) el.addEventListener('change', submitForm);
   }
-  const clear = document.getElementById('clearFilters');
-  if(clear) clear.addEventListener('click', () => { window.location.href = window.location.pathname; });
 });
 </script>
 {% endblock %}

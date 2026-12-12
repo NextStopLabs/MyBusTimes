@@ -41,6 +41,7 @@ urlpatterns = [
     path('select2/', include('django_select2.urls')),
     path('markdownx/', include('markdownx.urls')),
     path('tickets/', include('tickets.urls')),  # Include your tickets app urls here
+    path('appeal/', include('moderation.urls')),  # In-site ban appeals (reachable while banned)
     path('a/', include('a.urls')),
     path('docs/', include('docs.urls')),
     path('invite/', include('from.urls')),

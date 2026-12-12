@@ -1,0 +1,85 @@
+{% extends 'adminbase.html' %}
+{% block title %}{{ team.name }} - role{% endblock %}
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="{% url 'roles' %}">Roles</a> › {{ team.name }}</p>
+    <h1 class="sp-title">{{ team.name }}</h1>
+    <p class="sp-dim">{{ member_count_total }} member(s)</p>
+  </div>
+  <div class="sp-topbar-actions">
+    <form method="post" action="{% url 'role-delete' team.id %}" onsubmit="return confirm('Delete role {{ team.name }}? Members must be removed first.')">
+      {% csrf_token %}
+      <button class="sp-btn sp-btn-danger sp-btn-sm" type="submit">Delete role</button>
+    </form>
+  </div>
+</div>
+
+<div class="sp-grid">
+  <div class="sp-card">
+    <h2>Permissions</h2>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="save_perms" />
+      <div class="sp-field" style="max-width:24rem;"><span>Role name</span><input name="name" class="sp-input" value="{{ team.name }}" /></div>
+      {% for g in grouped %}
+      <h3>{{ g.group }}</h3>
+      <div class="sp-checks">
+        {% for p in g.perms %}
+        <label title="{{ p.description }}"><input type="checkbox" class="sp-check" name="permissions" value="{{ p.name }}" {% if p.name in team_perm_names %}checked{% endif %}> <span><strong>{{ p.label }}</strong><br><span class="sp-dim" style="font-weight:400;"><code class="sp-code">{{ p.name }}</code></span></span></label>
+        {% endfor %}
+      </div>
+      {% endfor %}
+      <p style="margin-top:.6rem;"><button class="sp-btn sp-btn-primary sp-btn-sm" type="submit" onclick="return confirm('Save permissions for {{ team.name }}?')">Save permissions</button></p>
+    </form>
+  </div>
+
+  <div class="sp-card">
+    <h2>Members ({{ member_count_total }})</h2>
+    <form method="post" class="sp-form-row">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="add_member" />
+      <input name="username" class="sp-input" style="flex:1;min-width:10rem;" placeholder="Username to add..." />
+      <button class="sp-btn sp-btn-sm" type="submit">Add</button>
+    </form>
+    <ul class="sp-list">
+      {% for m in members %}
+      <li class="sp-list-row">
+        <span class="sp-grow"><a href="/admin/user/{{ m.id }}/actions/">{{ m.username }}</a><span class="sp-sub">#{{ m.id }} · {% if m.is_staff %}staff · {% endif %}{% if m.is_superuser %}superuser{% else %}user{% endif %}</span></span>
+        <span class="sp-list-actions">
+          <form method="post" class="sp-form-inline" onsubmit="return confirm('Remove {{ m.username }} from {{ team.name }}?')">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="remove_member" />
+            <input type="hidden" name="user_id" value="{{ m.id }}" />
+            <button class="sp-btn sp-btn-sm" type="submit">Remove</button>
+          </form>
+        </span>
+      </li>
+      {% empty %}
+      <div class="sp-empty">No members.</div>
+      {% endfor %}
+    </ul>
+    {% if search_username %}
+    <h3>Search: "{{ search_username }}"</h3>
+    <ul class="sp-list">
+      {% for u in search_results %}
+      <li class="sp-list-row"><span class="sp-grow">{{ u.username }}<span class="sp-sub">#{{ u.id }}</span></span></li>
+      {% empty %}<div class="sp-empty">No users match.</div>{% endfor %}
+    </ul>
+    {% endif %}
+    <form method="get" class="sp-form-row">
+      <input name="member_search" class="sp-input" style="flex:1;min-width:10rem;" placeholder="Search users..." value="{{ search_username }}" />
+      <button class="sp-btn sp-btn-sm" type="submit">Search</button>
+    </form>
+  </div>
+</div>
+
+<div class="sp-card" style="margin-top:.85rem;">
+  <h2>Suggested setups</h2>
+  <ul class="sp-list">
+    <li class="sp-list-row"><span class="sp-grow"><strong>Mod</strong><span class="sp-sub">admin_dash, user_view, user_ban (ban/warn/device/feature), ip_ban. No ip_view, no user_unban, no ip_unban, no appeal_review.</span></span></li>
+    <li class="sp-list-row"><span class="sp-grow"><strong>Mod Manager</strong><span class="sp-sub">Everything Mod has, plus: user_unban, ip_view, ip_unban. Still no appeal_review / role_manage.</span></span></li>
+    <li class="sp-list-row"><span class="sp-grow"><strong>Leadership</strong><span class="sp-sub">Everything Manager has, plus: appeal_review, role_manage, user_edit, user_delete, user_data_export, user_data_email.</span></span></li>
+  </ul>
+</div>
+{% endblock %}

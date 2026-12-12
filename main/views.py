@@ -159,7 +159,8 @@ def resources(request):
     return render(request, 'resources.html')
 
 def appeal_ban(request):
-    return HttpResponse("No")
+    from django.shortcuts import redirect
+    return redirect('/appeal/')
 
 @csrf_exempt
 def get_user_profile(request):
@@ -750,7 +751,7 @@ def trip_map(request, trip_id):
             tracking_points = simulated[-MAX_POINTS:] if len(simulated) > MAX_POINTS else simulated
             tracking_latest = tracking_data.tracking_data if tracking_data else {}
 
-        # Only cache if the trip has ended — live trips shouldn't be cached
+        # Only cache if the trip has ended - live trips shouldn't be cached
         # this way, or cache with a short TTL (e.g. 5-10s) instead:
         is_finished = bool(trip.trip_end_at and trip.trip_end_at < timezone.now())
 

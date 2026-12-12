@@ -19,11 +19,15 @@ class LiveryForm(forms.ModelForm):
         model = liverie
         fields = '__all__'
         widgets = {
-            'left_css': forms.Textarea(attrs={'class': 'color-input', 'oninput': 'updatePreview(this)'}),
-            'right_css': forms.Textarea(attrs={'class': 'color-input', 'oninput': 'updatePreview(this)'}),
-            'text_colour': forms.TextInput(attrs={'class': 'color-input', 'oninput': 'updatePreview(this)'}),
-            'stroke_colour': forms.TextInput(attrs={'class': 'color-input', 'oninput': 'updatePreview(this)'}),
-            'colour': forms.TextInput(attrs={'class': 'color-input', 'oninput': 'updatePreview(this)'}),
+            'name': forms.TextInput(attrs={'class': 'sp-input'}),
+            'colour': forms.TextInput(attrs={'class': 'sp-input sp-input-mono', 'spellcheck': 'false'}),
+            'left_css': forms.Textarea(attrs={'class': 'sp-textarea sp-input-mono', 'rows': 3, 'spellcheck': 'false', 'oninput': 'updatePreview(this)'}),
+            'right_css': forms.Textarea(attrs={'class': 'sp-textarea sp-input-mono', 'rows': 3, 'spellcheck': 'false', 'oninput': 'updatePreview(this)'}),
+            'text_colour': forms.TextInput(attrs={'class': 'sp-input sp-input-mono', 'spellcheck': 'false', 'oninput': 'updatePreview(this)'}),
+            'stroke_colour': forms.TextInput(attrs={'class': 'sp-input sp-input-mono', 'spellcheck': 'false', 'oninput': 'updatePreview(this)'}),
+            'updated_at': forms.TextInput(attrs={'class': 'sp-input', 'readonly': 'readonly'}),
+            'added_by': forms.Select(attrs={'class': 'sp-select'}),
+            'aproved_by': forms.Select(attrs={'class': 'sp-select'}),
         }
 
     def clean_name(self):
@@ -32,6 +36,14 @@ class LiveryForm(forms.ModelForm):
         if reservation:
             raise forms.ValidationError(reserved_operator_name_message(reservation))
         return name
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get('published') and cleaned.get('declined'):
+            raise forms.ValidationError(
+                "A livery can't be both published and declined — untick one of them."
+            )
+        return cleaned
 
 class VehicleForm(forms.ModelForm):
     class Meta:

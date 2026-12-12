@@ -372,7 +372,7 @@ def group_routes(request, group_name):
         })
 
     vehicle_count = fleet.objects.filter(operator_id__in=operator_ids, in_service=True).count()
-    # route_query was already fully fetched into all_group_routes above —
+    # route_query was already fully fetched into all_group_routes above -
     # reuse its length instead of issuing another COUNT over the M2M join.
     route_count = len(all_group_routes)
 

@@ -174,6 +174,9 @@ class ModEvent(models.Model):
         ('alt_flagged', 'Alt account flagged'),
         ('alt_dismissed', 'Alt link dismissed'),
         ('note', 'Moderator note'),
+        ('appeal_submitted', 'Ban appeal submitted'),
+        ('appeal_approved', 'Ban appeal approved'),
+        ('appeal_denied', 'Ban appeal denied'),
     )
 
     subject = models.ForeignKey(
@@ -201,6 +204,75 @@ class ModEvent(models.Model):
 
     def __str__(self):
         return f'{self.action} on {self.subject} at {self.created_at}'
+
+
+class BanAppeal(models.Model):
+    """An in-site ban appeal submitted by a banned (read-only) user.
+
+    Banned users are blocked from almost every POST site-wide by
+    ``ModerationMiddleware`` - the ``/appeal/`` prefix is explicitly
+    allow-listed so this is the one write action they can still perform.
+    Appeal text is deliberately NOT run through the banned-word warning
+    system: staff review it instead of auto-punishing an already-banned
+    user for what they write here.
+    """
+
+    STATUS_PENDING = 'pending'
+    STATUS_APPROVED = 'approved'
+    STATUS_DENIED = 'denied'
+    STATUS_CHOICES = (
+        (STATUS_PENDING, 'Pending review'),
+        (STATUS_APPROVED, 'Approved - ban lifted'),
+        (STATUS_DENIED, 'Denied - ban stands'),
+    )
+
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, null=True, blank=True,
+        related_name='ban_appeals',
+    )
+    # Snapshot of the ban being appealed (may be null for IP/device bans
+    # or if the ban row was lifted before review).
+    ban = models.ForeignKey(
+        Ban, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='appeals',
+    )
+    # Snapshot of the ban reason at submit time, so the appeal still makes
+    # sense even after the ban is lifted/expired.
+    ban_reason_snapshot = models.TextField(blank=True, null=True)
+    message = models.TextField(help_text='Why should the ban be lifted?')
+    # Anonymous (IP/device-banned, logged-out) appellants leave an email so
+    # staff can reply. Logged-in users fall back to their account email.
+    contact_email = models.EmailField(blank=True, null=True)
+
+    status = models.CharField(
+        max_length=10, choices=STATUS_CHOICES,
+        default=STATUS_PENDING, db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='decided_appeals',
+    )
+    decision_note = models.TextField(blank=True, null=True)
+
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    fingerprint = models.CharField(max_length=128, null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['user', 'status', 'created_at']),
+            models.Index(fields=['status', 'created_at']),
+        ]
+        ordering = ['-created_at']
+
+    def __str__(self):
+        who = self.user or self.contact_email or self.ip_address or '?'
+        return f'Appeal {self.pk} by {who} ({self.status})'
+
+    @property
+    def is_pending(self):
+        return self.status == self.STATUS_PENDING
 
 
 class AltLink(models.Model):

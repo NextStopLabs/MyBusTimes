@@ -373,7 +373,7 @@ def register_view(request):
             if blocked_words:
                 form.add_error('username', username_banned_message(blocked_words))
 
-            # 🔥 NEW IMPORTANT CHECK — DO NOT SAVE IF ERRORS WERE ADDED
+            # 🔥 NEW IMPORTANT CHECK - DO NOT SAVE IF ERRORS WERE ADDED
             if form.errors:
                 return render(request, 'register.html', {'form': form})
 
@@ -531,7 +531,7 @@ def _render_user_profile(request, profile_user):
     )
 
     # Check if viewing own profile
-    owner = request.user == profile_user
+    owner = request.user.is_authenticated and request.user == profile_user
     if owner:
         pending_transfers = (
             operatorTransferRequest.objects
@@ -579,6 +579,21 @@ def _render_user_profile(request, profile_user):
     else:
         sub_status["sub_1"] = {'plan': 'free', 'until': 'N/A', 'is_trial': False}
 
+    # Warnings: only ever loaded for the profile owner viewing their own
+    # profile, so other visitors never see moderation state.
+    mod_warnings = []
+    mod_warning_points = 0
+    mod_threshold = 3
+    if owner:
+        try:
+            from moderation import services as _mod
+            mod_warnings = _mod.user_warnings(profile_user, limit=50)
+            mod_warning_points = _mod.active_warning_points(profile_user)
+            mod_threshold = _mod.warning_threshold()
+        except Exception:
+            mod_warnings = []
+            mod_warning_points = 0
+
     context = {
         'sub_status': sub_status,
         'breadcrumbs': breadcrumbs,
@@ -593,6 +608,9 @@ def _render_user_profile(request, profile_user):
         'now': now,
         'is_blocked': is_blocked,
         'is_blocked_by': is_blocked_by,
+        'mod_warnings': mod_warnings,
+        'mod_warning_points': mod_warning_points,
+        'mod_threshold': mod_threshold,
     }
 
     return render(request, 'profile.html', context)
@@ -728,7 +746,7 @@ def calculate_sub_class(user):
     if not sub_record.stripe_subscription_id:
         print(f"[calculate_sub_class] sub_record id={sub_record.id} has no stripe_subscription_id")
         print(f"[calculate_sub_class] Stored plan on record: {sub_record.plan!r}")
-        # No Stripe ID — use the stored plan directly if available
+        # No Stripe ID - use the stored plan directly if available
         if sub_record.plan:
             plan = sub_record.plan
             print(f"[calculate_sub_class] Returning stored plan: {plan!r}")

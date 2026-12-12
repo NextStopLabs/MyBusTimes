@@ -1,0 +1,52 @@
+{% extends 'adminbase.html' %}
+{% block title %}Roles{% endblock %}
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="/">Home</a> › Staff › Roles</p>
+    <h1 class="sp-title">Roles &amp; permissions</h1>
+    <p class="sp-dim">A role is a team (e.g. Mod, Mod Manager, Leadership). Tick what each role can do. Moderators: ban but no IPs / unbans / appeals. Mod Managers: add unban + IP view + IP unban. Leadership: add appeals + role management.</p>
+  </div>
+  <div class="sp-topbar-actions">
+    <a class="sp-btn sp-btn-primary" href="{% url 'role-create' %}">New role</a>
+  </div>
+</div>
+
+<div class="sp-table-wrap">
+  <table class="sp-table">
+    <thead>
+      <tr><th>Role</th><th>Members</th><th>Key permissions</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for t in teams %}
+      <tr>
+        <td><strong>{{ t.name }}</strong><span class="sp-sub">{{ t.permissions.count }} permission(s)</span></td>
+        <td>{{ t.team_members.count }}</td>
+        <td>
+          {% for p in t.permissions.all|slice:":12" %}
+          <span class="sp-badge">{{ p.name }}</span>
+          {% empty %}<span class="sp-dim">No permissions</span>{% endfor %}
+        </td>
+        <td><a class="sp-btn sp-btn-sm" href="{% url 'role-detail' t.id %}">Manage →</a></td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="4"><span class="sp-dim">No roles yet. Create one (e.g. Mod).</span></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2 class="sp-section-title">Permission catalogue</h2>
+<div class="sp-grid">
+  {% for g in grouped %}
+  <div class="sp-card">
+    <h2>{{ g.group }}</h2>
+    <ul class="sp-list">
+      {% for p in g.perms %}
+      <li class="sp-list-row"><span class="sp-grow"><code class="sp-code">{{ p.name }}</code> - {{ p.label }}<span class="sp-sub">{{ p.description }}</span></span></li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

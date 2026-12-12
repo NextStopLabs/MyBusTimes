@@ -95,7 +95,7 @@ We use `transparent` / `#0000` to allow the other gradient underneath to show.
 #### 1.4 Gradient directions
 With CSS gradients we have 2 main options for defining their directions:
 1. We can use terms such as `to top`, `to bottom`, `to top left`
-2. We can also define a specific angle by using `20deg` — this allows us to set it to any angle we want
+2. We can also define a specific angle by using `20deg` - this allows us to set it to any angle we want
 
 ---
 
@@ -126,15 +126,15 @@ radial-gradient(
 #### 2.2 Radial gradient position
 The `at X% Y%` part of a radial gradient defines where the centre of the circle is placed.
 
-- `at 50% 50%` — centre of the element (default)
-- `at 0% 50%` — left edge, halfway down
-- `at -20% 25%` — outside the left edge, a quarter of the way down
+- `at 50% 50%` - centre of the element (default)
+- `at 0% 50%` - left edge, halfway down
+- `at -20% 25%` - outside the left edge, a quarter of the way down
 
-You can push the centre **outside** the element using values below 0% or above 100%. This is very useful for creating partial circles that appear to come from an edge or corner of the livery — only part of the circle will be visible.
+You can push the centre **outside** the element using values below 0% or above 100%. This is very useful for creating partial circles that appear to come from an edge or corner of the livery - only part of the circle will be visible.
 
 #### 2.3 Radial gradient examples
 
-**Example 1 — Circle from the left edge:**
+**Example 1 - Circle from the left edge:**
 ```CSS
 radial-gradient(circle at -20% 25%, #25b0cf 48%, #64cde5 48% 56%, #fff 56% 62%, #25b0cf 62%)
 ```
@@ -148,9 +148,9 @@ radial-gradient(
     #25b0cf 62%          /*Outer colour from 62% to 100%*/
 )
 ```
-Because the circle centre is at -20%, only the right side of the circle is visible — creating a curved stripe effect coming from the left edge.
+Because the circle centre is at -20%, only the right side of the circle is visible - creating a curved stripe effect coming from the left edge.
 
-**Example 2 — Circle from the top-left corner:**
+**Example 2 - Circle from the top-left corner:**
 ```CSS
 radial-gradient(circle at -30% -30%, #2d6ec6 50%, #fb0 50% 80%, #333 80%)
 ```
@@ -168,7 +168,7 @@ radial-gradient(
 
 ### 3. Conic Gradients
 #### 3.1 What is a conic gradient?
-A conic gradient sweeps colours around a centre point — think of it like the hands of a clock sweeping around. The easiest way to think about it is: **conic gradients make triangles and pie slices**.
+A conic gradient sweeps colours around a centre point - think of it like the hands of a clock sweeping around. The easiest way to think about it is: **conic gradients make triangles and pie slices**.
 
 When you set a colour to fill a range of degrees (e.g. `0deg` to `110deg`), it fills a triangle/wedge shape from the centre point.
 
@@ -176,7 +176,7 @@ Basic example:
 ```CSS
 conic-gradient(red 0deg 90deg, blue 90deg 180deg, green 180deg 360deg)
 ```
-This creates three equal pie slices — red on the top-right, blue on the bottom-right, green on the left.
+This creates three equal pie slices - red on the top-right, blue on the bottom-right, green on the left.
 
 Breakdown:
 ```CSS
@@ -195,8 +195,8 @@ Conic gradients have two extra controls: **where the centre is** and **what angl
 conic-gradient(from 270deg at 33% 50%, ...)
 ```
 
-- `from 270deg` — the sweep starts at 270 degrees (pointing left/west) instead of the default 0deg (pointing up/north)
-- `at 33% 50%` — the centre point is at 33% across and 50% down the element
+- `from 270deg` - the sweep starts at 270 degrees (pointing left/west) instead of the default 0deg (pointing up/north)
+- `at 33% 50%` - the centre point is at 33% across and 50% down the element
 
 You can move the centre **outside** the element (below 0% or above 100%) just like with radial gradients. This means the visible part of the "pie" becomes just a corner or strip of the full circle, which is great for creating diagonal cuts and sharp-edged shapes.
 
@@ -212,7 +212,7 @@ conic-gradient(
     #0000 110deg 360deg /*Everything else is transparent*/
 )
 ```
-The blue fills a 110-degree wedge starting from the left side of the element — this creates a solid triangular shape pointing into the livery.
+The blue fills a 110-degree wedge starting from the left side of the element - this creates a solid triangular shape pointing into the livery.
 
 #### 3.3 Stacking conic gradients
 Just like linear and radial gradients, conic gradients can be stacked using a `,`. You can mix conic, radial, and linear gradients all together in a single livery.
@@ -249,11 +249,11 @@ repeating-conic-gradient(
     #0000    102deg 360deg  /*Transparent for the rest*/
 )
 ```
-The `repeating-` prefix makes this pattern tile around the full 360 degrees — great for thin accent lines that radiate from a corner.
+The `repeating-` prefix makes this pattern tile around the full 360 degrees - great for thin accent lines that radiate from a corner.
 
 #### 3.5 Conic gradient examples
 
-**Example 1 — Multi-layer conic livery:**
+**Example 1 - Multi-layer conic livery:**
 ```CSS
 conic-gradient(from 270deg at 33%,#464fb8 110deg,#0000 110deg 360deg),
 conic-gradient(from 270deg at 64% 20%,#464fb8 110deg,#0000 110deg 360deg),
@@ -267,7 +267,7 @@ linear-gradient(#3f4073 0% 15%,#758cfe 10% 20%,#464fb8 20% 68%,#758cfe 68% 78%)
 ```
 This livery builds up depth by stacking five conic triangle layers at different positions, then adds three linear gradient stripes for detail, with a solid linear background at the base.
 
-**Example 2 — Conic with radial overlay:**
+**Example 2 - Conic with radial overlay:**
 ```CSS
 conic-gradient(from 40deg at 68%,#0000 100deg,#fbff008c 100deg 180deg,#ff8800a4 180deg 280deg,#ff5100a6 280deg),
 radial-gradient(circle at 68%,#d9ff0077 35%,#0000 35%),
@@ -275,7 +275,7 @@ conic-gradient(from 40deg at 68%,#79bf48 100deg,red 100deg 180deg,#0000 180deg),
 radial-gradient(circle at 68%,#f70067 35%,#0000 35%),
 conic-gradient(from 40deg at 68%,#0000 180deg,#e5ff00 180deg)
 ```
-This example mixes conic and radial gradients all centred at the same point (`68%`). The radial gradients create solid circular spots on top, while the conic layers add the coloured wedge shapes behind and around them. Note the use of semi-transparent colours (e.g. `#fbff008c`) — the `8c` at the end is the alpha/opacity value in hex, allowing layers below to blend through.
+This example mixes conic and radial gradients all centred at the same point (`68%`). The radial gradients create solid circular spots on top, while the conic layers add the coloured wedge shapes behind and around them. Note the use of semi-transparent colours (e.g. `#fbff008c`) - the `8c` at the end is the alpha/opacity value in hex, allowing layers below to blend through.
 
 ---
 
@@ -283,7 +283,7 @@ This example mixes conic and radial gradients all centred at the same point (`68
 Flipping liverys can get a bit complex depending on the type of gradient.
 
 #### 4.1 Flipping linear gradients
-Linear gradients are the easiest to flip — you simply negate the angle.
+Linear gradients are the easiest to flip - you simply negate the angle.
 
 Pre-flip:
 ```CSS
@@ -303,13 +303,13 @@ linear-gradient(#0000 40%, #fb0 40%),
 linear-gradient(-300deg, #0000 80%, #333 20%),
 #fb0
 ```
-Gradients with no angle (vertical ones like `linear-gradient(#0000 85%, #fb0 85%)`) don't need to change — they are already symmetrical.
+Gradients with no angle (vertical ones like `linear-gradient(#0000 85%, #fb0 85%)`) don't need to change - they are already symmetrical.
 
 #### 4.2 Flipping radial gradients
 Radial gradients need their horizontal position reflected. To flip the X position, use this formula:
 
 > **New X% = 100% − Old X%**  
-> (If the value goes below 0%, subtract from 100% the same way — e.g. -30% becomes 130%)
+> (If the value goes below 0%, subtract from 100% the same way - e.g. -30% becomes 130%)
 
 Pre-flip:
 ```CSS
@@ -324,12 +324,12 @@ The X position went from `-30%` to `130%` (100 - (-30) = 130). The Y position st
 #### 4.3 Flipping conic gradients
 Conic gradients are the most complex to flip. You need to change three things:
 
-1. **The `from` angle** — reflect it: `New angle = 360° − Old angle` (or equivalently, negate and add 360)  
+1. **The `from` angle** - reflect it: `New angle = 360° − Old angle` (or equivalently, negate and add 360)  
    However, if you also need to shift the sweep direction, you may need to adjust by adding or subtracting 180°. Look at what the triangle is pointing at and work out where it needs to point after flipping.
 
-2. **The `at X%` position** — reflect the X the same way as radial: `New X% = 100% − Old X%`
+2. **The `at X%` position** - reflect the X the same way as radial: `New X% = 100% − Old X%`
 
-3. **The colour stop order** — because the sweep is now mirrored, the wedge colours may need to be reordered so they appear in the correct visual position.
+3. **The colour stop order** - because the sweep is now mirrored, the wedge colours may need to be reordered so they appear in the correct visual position.
 
 Pre-flip (simple example):
 ```CSS
@@ -387,7 +387,7 @@ If you are not going to be able to complete a ticket, or need someone else to ta
 When a ticket is opened, please ask the member for the following:
 
 - A **photo of the livery** they want recreated
-- The **hex / RGB colour codes** if they know them — ask them to send these along too
+- The **hex / RGB colour codes** if they know them - ask them to send these along too
 
 ### 5.4 Handing Off a Ticket
 
@@ -410,12 +410,12 @@ Decline a livery submission if **any** of the following apply:
 - It is **missing one of the two sides** (left or right)
 - The **two sides are completely different** from each other
 - It has **no name**
-- The name is **just a hex code** — e.g. `#ffffff`
-- The name is **just a colour word** — e.g. `white`, `black`
+- The name is **just a hex code** - e.g. `#ffffff`
+- The name is **just a colour word** - e.g. `white`, `black`
 
 ### 6.2 When to Edit Rather Than Decline
 
-In many cases a livery should be **edited rather than declined** — only decline when there is no reasonable way to fix it yourself.
+In many cases a livery should be **edited rather than declined** - only decline when there is no reasonable way to fix it yourself.
 
 #### Flipped Sides
 If only **one side is flipped** when it shouldn't be (or isn't flipped when it should be), please flip it yourself. There is no need to decline a livery that can simply be corrected.
@@ -427,7 +427,7 @@ If the livery is **missing a blob** (the coloured circle), please add one. It sh
 
 **Text colour:** In 99% of cases, the text colour should be either **white** or **black**. If it is anything else, please edit it to be one or the other.
 
-**Stroke colour:** The cleanest option is to use the **main background colour that the text sits on top of** as the stroke colour. If this makes the text hard to read, use one of the following combinations — whichever is easier to read:
+**Stroke colour:** The cleanest option is to use the **main background colour that the text sits on top of** as the stroke colour. If this makes the text hard to read, use one of the following combinations - whichever is easier to read:
 
 - White text with black stroke
 - Black text with white stroke
@@ -441,8 +441,8 @@ If the livery is **missing a blob** (the coloured circle), please add one. It sh
 | Both sides completely different | ❌ Decline |
 | No name | ❌ Decline |
 | Name is a hex code or colour word | ❌ Decline |
-| One side not flipped | ✏️ Fix it — flip the side |
-| Missing blob | ✏️ Fix it — add the main colour |
-| Text colour not white or black | ✏️ Fix it — change to white or black |
-| Stroke colour hard to read | ✏️ Fix it — use best contrast combination |
+| One side not flipped | ✏️ Fix it - flip the side |
+| Missing blob | ✏️ Fix it - add the main colour |
+| Text colour not white or black | ✏️ Fix it - change to white or black |
+| Stroke colour hard to read | ✏️ Fix it - use best contrast combination |
 | Everything looks good | ✅ Approve |

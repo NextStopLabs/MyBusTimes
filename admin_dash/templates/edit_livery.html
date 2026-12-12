@@ -3,6 +3,86 @@
 {% block title %}Edit livery{% endblock %}
 
 {% block sp_content %}
+<style>
+  .livery-form {
+    display: grid;
+    gap: 0.75rem;
+  }
+  .livery-form .sp-field {
+    margin-bottom: 0;
+  }
+  .livery-form .sp-field > label {
+    display: block;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--sp-dim);
+    margin-bottom: 0.3rem;
+  }
+  .livery-form .sp-input,
+  .livery-form .sp-textarea,
+  .livery-form .sp-select {
+    width: 100%;
+    max-width: 32rem;
+    box-sizing: border-box;
+  }
+  .livery-form .sp-textarea {
+    min-height: 4.2rem;
+    resize: vertical;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .livery-form .sp-input-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.87rem;
+  }
+  .livery-form .sp-help {
+    display: block;
+    font-size: 0.8rem;
+    color: var(--sp-dim);
+    margin-top: 0.25rem;
+  }
+  .livery-form .errorlist {
+    list-style: none;
+    margin: 0.25rem 0 0;
+    padding: 0;
+    color: var(--sp-danger);
+    font-size: 0.82rem;
+  }
+  .livery-form .sp-check-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-start;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid var(--sp-border);
+    border-radius: 8px;
+    background: transparent;
+    max-width: 32rem;
+  }
+  .livery-form .sp-check-row input[type="checkbox"] {
+    width: 1.05rem;
+    height: 1.05rem;
+    margin-top: 0.15rem;
+    accent-color: var(--sp-accent);
+    flex-shrink: 0;
+  }
+  .livery-form .sp-check-row label {
+    font-size: 0.88rem;
+    font-weight: 600;
+    margin: 0;
+    color: var(--sp-ink);
+  }
+  .livery-form .sp-check-row .sp-help {
+    margin-top: 0.15rem;
+    font-weight: 400;
+  }
+  .livery-preview-stack {
+    display: grid;
+    gap: 0.6rem;
+    justify-items: start;
+  }
+</style>
+
 <div class="sp-topbar">
   <div>
     <p class="sp-crumbs"><a href="{% url 'livery-management' %}">Liveries</a> › Edit</p>
@@ -12,25 +92,44 @@
 
 <div class="sp-grid" style="grid-template-columns:minmax(0,1fr) minmax(16rem,24rem);">
   <div class="sp-card">
-    <form method="post">
+    <form method="post" class="livery-form" novalidate>
       {% csrf_token %}
-      {{ form.as_p }}
-      <button type="submit" class="sp-btn sp-btn-primary">Save</button>
+      {{ form.non_field_errors }}
+      {% for field in form %}
+        {% if field.field.widget.input_type == 'checkbox' %}
+          <div class="sp-check-row">
+            {{ field }}
+            <div>
+              <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+              {% if field.help_text %}<span class="sp-help">{{ field.help_text }}</span>{% endif %}
+              {{ field.errors }}
+            </div>
+          </div>
+        {% else %}
+          <div class="sp-field">
+            <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% if field.help_text %}<span class="sp-help">{{ field.help_text }}</span>{% endif %}
+            {{ field.errors }}
+          </div>
+        {% endif %}
+      {% endfor %}
+      <div>
+        <button type="submit" class="sp-btn sp-btn-primary">Save</button>
+      </div>
     </form>
   </div>
   <div class="sp-card">
     <h2>Preview</h2>
-    <p><span class="sp-livery-dot" id="simple-preview" style="background: {{ form.instance.colour }};"></span></p>
-    <p>
-      <svg id="left-preview" width="96" height="64" class="sp-livery-svg" style="stroke: {{ form.instance.stroke_colour }}; background: {{ form.instance.left_css }}; border: 1px solid #000; color: {{ form.instance.text_colour }}; fill: {{ form.instance.text_colour }}; stroke-width: 2px;">
-        <text x="44" y="44">888</text>
+    <div class="livery-preview-stack">
+      <span class="sp-livery-dot" id="simple-preview" style="background: {{ form.instance.colour }};"></span>
+      <svg id="left-preview" width="96" height="64" class="sp-livery-svg" style="background: {{ form.instance.left_css }}; border: 1px solid #000;">
+        <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ form.instance.text_colour }}" style="font-size: 36px; stroke: {{ form.instance.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
       </svg>
-    </p>
-    <p>
-      <svg id="right-preview" width="96" height="64" class="sp-livery-svg" style="stroke: {{ form.instance.stroke_colour }}; background: {{ form.instance.right_css }}; border: 1px solid #000; color: {{ form.instance.text_colour }}; fill: {{ form.instance.text_colour }}; stroke-width: 2px;">
-        <text x="44" y="44">888</text>
+      <svg id="right-preview" width="96" height="64" class="sp-livery-svg" style="background: {{ form.instance.right_css }}; border: 1px solid #000;">
+        <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ form.instance.text_colour }}" style="font-size: 36px; stroke: {{ form.instance.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
       </svg>
-    </p>
+    </div>
   </div>
 </div>
 
@@ -44,13 +143,17 @@
     else if (el.id === 'id_right_css' && right) right.style.background = val;
     else if (el.id === 'id_text_colour') [left, right].forEach(svg => {
       if (!svg) return;
-      svg.setAttribute('fill', val); svg.style.color = val;
-      const t = svg.querySelector('text'); if (t) t.setAttribute('fill', val);
+      const t = svg.querySelector('text'); if (!t) return;
+      if (val) t.setAttribute('fill', val);
+      else t.setAttribute('fill', '#000');
     });
     else if (el.id === 'id_stroke_colour') [left, right].forEach(svg => {
       if (!svg) return;
-      svg.setAttribute('stroke', val || 'none'); svg.setAttribute('stroke-width', val ? '2' : '0');
-      const t = svg.querySelector('text'); if (t) { t.setAttribute('stroke', val || 'none'); t.setAttribute('stroke-width', val ? '2' : '0'); }
+      const t = svg.querySelector('text'); if (!t) return;
+      t.setAttribute('stroke', val || 'none');
+      t.style.stroke = val || 'none';
+      t.style.strokeWidth = val ? '3px' : '0';
+      t.setAttribute('stroke-width', val ? '3' : '0');
     });
     else if (el.id === 'id_colour') { const s = document.getElementById('simple-preview'); if (s) s.style.background = val; }
   }
@@ -59,6 +162,13 @@
       const el = document.getElementById(i);
       if (el) { el.addEventListener('input', function(){ updatePreviewFromElement(el); }); updatePreviewFromElement(el); }
     });
+    // Published / Declined are mutually exclusive — only allow one or the other
+    const pub = document.getElementById('id_published');
+    const dec = document.getElementById('id_declined');
+    if (pub && dec) {
+      pub.addEventListener('change', function() { if (pub.checked) dec.checked = false; });
+      dec.addEventListener('change', function() { if (dec.checked) pub.checked = false; });
+    }
   });
 </script>
 {% endblock %}

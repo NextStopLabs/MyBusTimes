@@ -24,7 +24,7 @@ def set_or_get(context, key, value=None, default=None):
             storage = d["meta_tags"]
             break
     else:
-        # Not found — create it in the base layer
+        # Not found - create it in the base layer
         storage = context.dicts[0].setdefault("meta_tags", {})
 
     if value is not None:

@@ -173,31 +173,111 @@
       </div>
       {% endif %}
 
-      {% if banned == False  %}
+      {% if banned and not hide_banned_banner %}
+      <div id="banned-top-banner" class="banned-top-banner" role="alert" style="background:#b91c1c;color:#fff;border-radius:10px;padding:12px 16px;margin:0 0 16px 0;font-size:15px;line-height:1.45;box-shadow:0 2px 12px rgba(0,0,0,.25);transition:box-shadow .25s ease, outline-color .25s ease;outline:3px solid transparent;outline-offset:2px;">
+        <strong style="font-size:16px;">You are banned - this site is read-only.</strong>
+        {% if ban_reason %}<br><span>Reason: {{ ban_reason|linebreaksbr }}</span>{% endif %}
+        {% if ban_permanent %}
+          <br><span>This ban is permanent.</span>
+        {% elif unban_date_time %}
+          <br><span>Unban: {{ unban_date_time|date:'d M Y H:i' }}</span>
+        {% elif ban_expires_at %}
+          <br><span>Unban: {{ ban_expires_at }}</span>
+        {% endif %}
+        <br><span>You can browse, but posting, editing and other changes are disabled. If you think this is a mistake, <a href="/appeal/" style="color:#fff;text-decoration:underline;font-weight:bold;">appeal here</a> or <a href="mailto:support@mybustimes.cc" style="color:#fff;text-decoration:underline;font-weight:bold;">contact support</a>.</span>
+      </div>
+      <style>
+        #banned-top-banner.banned-flash {
+          outline-color: #facc15;
+          box-shadow: 0 0 0 4px #facc15, 0 2px 12px rgba(0,0,0,.35);
+        }
+        .mbt-banned-disabled {
+          opacity: .55 !important;
+          filter: grayscale(45%);
+          cursor: not-allowed !important;
+        }
+      </style>
+      {% endif %}
       {% block content %}
 
       {% endblock content %}
-      {% else %}
-      <div class="alert alert-danger">
-        {% if ip_banned == True %}
-        <h2>IP Banned</h2>
-        <p>Your IP address has been banned. If you believe this is a mistake, please contact support.</p>
-        {% elif user_banned == True %}
-        <h2>Account Banned</h2>
-        <p>Your account has been banned. If you believe this is a mistake, please contact
-          support.<br><br><strong>Reason:</strong><br>{{ ban_reason }}</p>
-        {% else %}
-        <h2>Banned</h2>
-        <p>You have been banned. If you believe this is a mistake, please contact support.</p>
-        {% endif %}
-        <hr>
-        <p>You will be unbanned in: <span id="unban-timer"
-            data-unban="{{ unban_date_time|date:'c' }}">{{ unban_date_time }}</span></p>
-        <hr>
-        <p><a href="mailto:support@mybustimes.cc"
-            style="text-align: center;color: #f8d7da;background: #721c24;padding: .5em .5em;border-radius: .25em;margin: 0 auto;display: block;max-width: 150px;">Report
-            Issue</a></p>
-      </div>
+      {% if banned_readonly %}
+      <script>
+      (function () {
+        if (window.__mbtBannedReadonlyInit) return;
+        window.__mbtBannedReadonlyInit = true;
+        window.MBT_BANNED_READONLY = true;
+        function isExemptForm(form) {
+          try {
+            var action = (form.getAttribute('action') || '').toLowerCase();
+            if (action.indexOf('/account/logout/') !== -1) return true;
+            if (action.indexOf('/account/login/') !== -1) return true;
+            if (action.indexOf('/appeal') !== -1) return true;
+            if (form.id === 'logout-form') return true;
+            if (form.id === 'ban-appeal-form') return true;
+            if (form.getAttribute('data-banned-exempt') === 'true') return true;
+          } catch (e) {}
+          return false;
+        }
+        function highlightBannedBanner() {
+          var banner = document.getElementById('banned-top-banner');
+          if (!banner) return;
+          try {
+            banner.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } catch (e) {
+            banner.scrollIntoView();
+          }
+          banner.classList.remove('banned-flash');
+          void banner.offsetWidth;
+          banner.classList.add('banned-flash');
+          window.clearTimeout(window.__mbtBannedFlashT);
+          window.__mbtBannedFlashT = window.setTimeout(function () {
+            banner.classList.remove('banned-flash');
+          }, 1800);
+        }
+        function isWriteForm(form) {
+          if (!form || !form.tagName || form.tagName.toLowerCase() !== 'form') return false;
+          if (isExemptForm(form)) return false;
+          var method = ((form.getAttribute('method') || 'get') + '').toLowerCase();
+          return method !== 'get' && method !== 'dialog';
+        }
+        // Block the submit, then highlight the banner instead of alerting.
+        document.addEventListener('submit', function (e) {
+          if (!isWriteForm(e.target)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          highlightBannedBanner();
+        }, true);
+        // Grey out save/delete/submit buttons but keep them clickable so a
+        // click can highlight the banner (disabled buttons fire no events).
+        function greyOutButtons(root) {
+          (root || document).querySelectorAll('form').forEach(function (form) {
+            if (!isWriteForm(form)) return;
+            form.querySelectorAll('button:not([type]), button[type="submit"], input[type="submit"], button[type="button"], input[type="button"]').forEach(function (btn) {
+              btn.classList.add('mbt-banned-disabled');
+              btn.setAttribute('aria-disabled', 'true');
+              btn.title = 'Disabled: your account is banned (read-only mode).';
+              if (!btn.dataset.mbtBannedHooked) {
+                btn.dataset.mbtBannedHooked = '1';
+                btn.addEventListener('click', function (e) {
+                  if (btn.tagName.toLowerCase() === 'button' && (btn.getAttribute('type') || '').toLowerCase() === 'button') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    highlightBannedBanner();
+                  } else {
+                    highlightBannedBanner();
+                  }
+                }, true);
+              }
+            });
+          });
+        }
+        document.addEventListener('DOMContentLoaded', function () {
+          greyOutButtons(document);
+        });
+        greyOutButtons(document);
+      })();
+      </script>
       {% endif %}
     </div>
   </main>

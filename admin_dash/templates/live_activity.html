@@ -3,6 +3,11 @@
 {% block title %}Live Activity{% endblock %}
 
 {% block sp_content %}
+<style>
+@media (max-width: 60rem) {
+  .sp-grid.live-grid { grid-template-columns: 1fr !important; }
+}
+</style>
 <div class="sp-topbar">
   <div>
     <p class="sp-crumbs"><a href="/">Home</a> › Staff</p>
@@ -21,8 +26,8 @@
 </div>
 <p class="sp-dim" id="cutoffLine">Cutoff: {{ cutoff }}</p>
 
-<div class="sp-grid">
-  <div class="sp-card">
+<div class="sp-grid live-grid" style="grid-template-columns: minmax(0, 2fr) minmax(17rem, 1fr);">
+  <div style="background:transparent;border:0;padding-left:0;padding-right:0;">
     <h2>Active users</h2>
     <div class="sp-toolbar">
       <input id="userFilter" class="sp-input" placeholder="Filter by username or IP..." />
@@ -36,7 +41,7 @@
       <button id="clearFlags" class="sp-btn sp-btn-sm">Clear flags</button>
     </div>
     <div class="sp-table-wrap">
-      <table class="sp-table" id="usersTable">
+      <table class="sp-table" id="usersTable" data-can-view-ip="{% if can_view_ip %}1{% else %}0{% endif %}">
         <thead>
           <tr><th>Username</th><th>Last active</th><th>Last IP</th><th>Flags</th></tr>
         </thead>
@@ -45,7 +50,7 @@
           <tr data-user-id="{{ u.id }}" data-is-staff="{% if u.is_staff %}1{% else %}0{% endif %}" data-banned="{% if u.banned %}1{% else %}0{% endif %}" data-ip-flag="{% if u.ip_flag %}1{% else %}0{% endif %}" data-is-active="{% if u.is_active %}1{% else %}0{% endif %}" {% if u.banned %}class="sp-row-danger"{% endif %}>
             <td><strong>{{ u.username }}</strong><span class="sp-sub">{{ u.email }}</span></td>
             <td>{{ u.last_active }}</td>
-            <td>{% if u.masked_last_ip %}{{ u.masked_last_ip }}{% elif u.last_ip %}{{ u.last_ip }}{% else %}-{% endif %}</td>
+            <td>{% if can_view_ip %}{% if u.masked_last_ip %}{{ u.masked_last_ip }}{% elif u.last_ip %}{{ u.last_ip }}{% else %}-{% endif %}{% else %}Hidden{% endif %}</td>
             <td>{% if u.is_staff %}<span class="sp-badge">Staff</span> {% endif %}{% if u.banned %}<span class="sp-badge sp-badge-danger">Banned</span> {% endif %}{% if u.ip_flag %}<span class="sp-badge sp-badge-warn">IP match</span> {% endif %}{% if not u.is_active %}<span class="sp-badge">Inactive</span>{% endif %}{% if not u.is_staff and not u.banned and not u.ip_flag and u.is_active %}<span class="sp-dim">-</span>{% endif %}</td>
           </tr>
           {% empty %}
@@ -56,9 +61,10 @@
     </div>
   </div>
 
+  <div style="display:grid;gap:0.85rem;align-content:start;">
   <div class="sp-card">
     <h2>Recent signups</h2>
-    <ul class="sp-list">
+    <ul class="sp-list" id="signupsList">
       {% for s in recent_signups %}
       <li class="sp-list-row"><span class="sp-grow"><strong>{{ s.username }}</strong> <span class="sp-dim">· {{ s.date_joined }}</span></span></li>
       {% empty %}
@@ -71,13 +77,14 @@
     <h2>Open tickets</h2>
     <div id="ticketsList">
       {% for t in open_tickets %}
-      <div class="sp-list-row" data-ticket-id="{{ t.id }}" style="cursor:pointer;margin-bottom:.5rem;">
-        <span class="sp-grow"><strong>{{ t.title }}</strong><span class="sp-sub">#{% if t.user %}{{ t.user }}{% else %}{{ t.sender_email|default:"-" }}{% endif %} · {{ t.created_at }}</span></span>
-      </div>
+      <a class="sp-list-row" href="/tickets/{{ t.id }}/" data-ticket-id="{{ t.id }}" style="text-decoration:none;color:inherit;">
+        <span class="sp-grow"><strong>Ticket #{{ t.id }}{% if t.ticket_type %} · {{ t.ticket_type }}{% endif %}</strong><span class="sp-sub">{% if t.user %}{{ t.user }}{% else %}{{ t.sender_email|default:"-" }}{% endif %} · {{ t.created_at }}</span></span>
+      </a>
       {% empty %}
       <div class="sp-empty">No open tickets.</div>
       {% endfor %}
     </div>
+  </div>
   </div>
 </div>
 
@@ -94,6 +101,7 @@
     const clearFlags = document.getElementById('clearFlags');
     const usersTbody = document.getElementById('usersTable').tBodies[0];
     const ticketsList = document.getElementById('ticketsList');
+    const signupsList = document.getElementById('signupsList');
     const cutoffLine = document.getElementById('cutoffLine');
     const statActive = document.getElementById('statActive');
     const statSignups = document.getElementById('statSignups');
@@ -129,6 +137,7 @@
 
     function renderUsersList(users){
       usersTbody.innerHTML = '';
+      const canViewIp = document.getElementById('usersTable').getAttribute('data-can-view-ip') === '1';
       users.forEach(u=>{
         const tr = document.createElement('tr');
         tr.setAttribute('data-user-id', u.id);
@@ -137,9 +146,10 @@
         tr.setAttribute('data-ip-flag', u.ip_flag ? '1' : '0');
         tr.setAttribute('data-is-active', u.is_active ? '1' : '0');
         if(u.banned) tr.className = 'sp-row-danger';
+        const ipCell = canViewIp ? escapeHtml(u.masked_last_ip || u.last_ip || '-') : 'Hidden';
         tr.innerHTML = `<td><strong>${escapeHtml(u.username)}</strong><span class="sp-sub">${escapeHtml(u.email || '')}</span></td>
                         <td>${u.last_active ? new Date(u.last_active).toLocaleString() : '-'}</td>
-                        <td>${escapeHtml(u.masked_last_ip || u.last_ip || '-')}</td>
+                        <td>${ipCell}</td>
                         <td>${flagsHtml(u)}</td>`;
         usersTbody.appendChild(tr);
       });
@@ -158,16 +168,28 @@
       statTickets.textContent = data.open_tickets.length;
       liveUsersCache = data.active_users;
       renderUsersList(data.active_users);
+      if(signupsList){
+        signupsList.innerHTML = '';
+        data.recent_signups.forEach(s=>{
+          const li = document.createElement('li');
+          li.className = 'sp-list-row';
+          li.innerHTML = `<span class="sp-grow"><strong>${escapeHtml(s.username)}</strong> <span class="sp-dim">· ${s.date_joined ? new Date(s.date_joined).toLocaleString() : ''}</span></span>`;
+          signupsList.appendChild(li);
+        });
+        if(!data.recent_signups.length) signupsList.innerHTML = '<div class="sp-empty">No recent signups.</div>';
+      }
       ticketsList.innerHTML = '';
       data.open_tickets.forEach(t=>{
-        const d = document.createElement('div');
+        const d = document.createElement('a');
         d.className = 'sp-list-row';
-        d.style.cssText = 'cursor:pointer;margin-bottom:.5rem;';
+        d.href = `/tickets/${t.id}/`;
+        d.style.cssText = 'text-decoration:none;color:inherit;';
         d.setAttribute('data-ticket-id', t.id);
-        d.innerHTML = `<span class="sp-grow"><strong>${escapeHtml(t.title)}</strong><span class="sp-sub">${escapeHtml(t.user || '-')} - ${new Date(t.created_at).toLocaleString()}</span></span>`;
+        d.innerHTML = `<span class="sp-grow"><strong>${escapeHtml(t.title || ('Ticket #' + t.id))}</strong><span class="sp-sub">${escapeHtml(t.user || '-')} - ${t.created_at ? new Date(t.created_at).toLocaleString() : ''}</span></span>`;
         ticketsList.appendChild(d);
       });
       if(!data.open_tickets.length) ticketsList.innerHTML = '<div class="sp-empty">No open tickets.</div>';
+      attachRowHandlers();
       filterRows();
     }
 

@@ -679,13 +679,13 @@ def parse_transfer_schedule(request):
         return None, None
     scheduled_str = request.POST.get('transfer_scheduled_for', '').strip()
     if not scheduled_str:
-        return None, "Ticked 'Schedule Transfer?' but no date/time was given — please choose when the transfer is scheduled for."
+        return None, "Ticked 'Schedule Transfer?' but no date/time was given - please choose when the transfer is scheduled for."
     try:
         scheduled_for = parse_datetime(scheduled_str)
     except (ValueError, TypeError):
         scheduled_for = None
     if scheduled_for is None:
-        return None, "The scheduled transfer date/time could not be understood — please pick a valid date and time."
+        return None, "The scheduled transfer date/time could not be understood - please pick a valid date and time."
     if timezone.is_naive(scheduled_for):
         scheduled_for = timezone.make_aware(scheduled_for)
     if scheduled_for <= timezone.now():
@@ -1081,7 +1081,7 @@ def operator(request, operator_slug):
     # ========================================
     # Fetch routes: only columns needed for the list + grouping.
     # .only() avoids pulling large JSON/text blobs (e.g. other_destination)
-    # for every row on large operators. Ordered by PK (indexed) — final
+    # for every row on large operators. Ordered by PK (indexed) - final
     # numeric-aware ordering happens in get_unique_linked_routes().
     # ========================================
     route_query = route.objects.filter(route_operators=operator)
@@ -1327,7 +1327,7 @@ def route_vehicles(request, operator_slug, route_id):
         
         # Board information (uses prefetched trip_board)
         if trip.trip_board:
-            # duty model uses `duty_name` — fall back to string representation
+            # duty model uses `duty_name` - fall back to string representation
             trip.board_name = trip.trip_board.duty_name if hasattr(trip.trip_board, 'duty_name') else str(trip.trip_board)
             trip.board_id = trip.trip_board.id
         else:
@@ -2925,7 +2925,7 @@ def vehicles(request, operator_slug, depot=None, withdrawn=False):
     depot = request.GET.get('depot')
     type_id = request.GET.get('type')
 
-    # Build base queryset once — reused for both count and direct load
+    # Build base queryset once - reused for both count and direct load
     base_qs = fleet.objects.filter(Q(operator=operator) | Q(loan_operator=operator))
     if not withdrawn:
         base_qs = base_qs.filter(in_service=True)
@@ -2963,7 +2963,7 @@ def vehicles(request, operator_slug, depot=None, withdrawn=False):
 
     op_slug = operator.operator_slug
 
-    # Direct DB load for small fleets (< 1000 vehicles) — avoids API round-trip
+    # Direct DB load for small fleets (< 1000 vehicles) - avoids API round-trip
     direct_load = total_count < 1000
     if direct_load:
         vehicles_data, show_flags = _process_vehicles_data(base_qs, operator)
@@ -4076,7 +4076,7 @@ def vehicle_edit(request, operator_slug, vehicle_id):
         return redirect('vehicle_detail', operator_slug=vehicle.operator.operator_slug, vehicle_id=vehicle_id)
 
     else:
-        # GET request — prepare context for the form
+        # GET request - prepare context for the form
 
         # Parse features to a list for checkbox pre-check
         if vehicle.features:
@@ -4238,7 +4238,7 @@ def vehicles_trip_manage(request, operator_slug, vehicle_id):
     serialized_vehicle_data['last_trip_display'] = ''
     last_trip = None  # ✅ Initialize to avoid UnboundLocalError
 
-    # Get latest trip ID (use correct key — flattening dot notation)
+    # Get latest trip ID (use correct key - flattening dot notation)
     latest_trip_id = serialized_vehicle_data.get('latest_trip__trip_id')
 
     if latest_trip_id:
@@ -4673,7 +4673,7 @@ def vehicle_transfer_cancel(request, operator_slug, request_id):
         transfer_request.save(update_fields=['status', 'responded_at'])
 
         # Restore each vehicle's prior in_service value captured at request
-        # time — but only for pending requests, which parked the vehicle.
+        # time - but only for pending requests, which parked the vehicle.
         # Scheduled buses stayed live, so leave their current state alone.
         if was_pending:
             for vehicle in transfer_request.vehicles.all():
@@ -6916,7 +6916,7 @@ def duty_delete(request, operator_slug, duty_id):
         messages.error(
             request,
             f"Could not delete {title} '{duty_instance.duty_name}'. "
-            "The database reported an error — please try again.",
+            "The database reported an error - please try again.",
         )
         return redirect(f'/operator/{operator_slug}/{board_type_url}/')
     messages.success(request, f"Deleted {title} '{duty_instance.duty_name}'.")
@@ -6951,7 +6951,7 @@ def duty_mass_delete(request, operator_slug):
         messages.error(
             request,
             "Could not delete the selected boards. "
-            "The database reported an error — please try again.",
+            "The database reported an error - please try again.",
         )
         return redirect(f'/operator/{operator_slug}/running-boards/')
     count = deleted_info[1].get('routes.duty', 0)
@@ -7645,7 +7645,7 @@ def operator_edit(request, operator_slug):
         return redirect(f'/operator/{operator_slug}')
 
     else:
-        # GET request — prepare context for the form
+        # GET request - prepare context for the form
         breadcrumbs = [
             {'name': 'Home', 'url': '/'},
             {'name': operator.operator_name, 'url': f'/operator/{operator_slug}/'},
@@ -8594,7 +8594,7 @@ def vehicle_mass_edit(request, operator_slug):
                 except liverie.DoesNotExist:
                     vehicle.livery = None
 
-            # Vehicle category (shared field in the form) — ensure it belongs to the operator
+            # Vehicle category (shared field in the form) - ensure it belongs to the operator
             if 'edit_vehicle_category' in request.POST:
                 try:
                     from routes.models import board_category as BoardCategory
@@ -9437,7 +9437,7 @@ def route_delete(request, operator_slug, route_id):
             messages.error(
                 request,
                 "Could not delete this route. "
-                "The database reported an error — please try again.",
+                "The database reported an error - please try again.",
             )
             return redirect(f'/operator/{operator_slug}/route/{route_id}/')
         messages.success(request, "Route deleted successfully.")
@@ -9596,7 +9596,7 @@ def vehicle_delete(request, operator_slug, vehicle_id):
             messages.error(
                 request,
                 "Could not delete this vehicle. "
-                "The database reported an error — please try again.",
+                "The database reported an error - please try again.",
             )
             return redirect(f'/operator/{operator_slug}/vehicles/')
         messages.success(request, f"Vehicle '{vehicle.fleet_number or vehicle.reg or 'unnamed'}' deleted successfully.")
@@ -11965,7 +11965,7 @@ def mass_assign_single_vehicle_api(request, operator_slug):
         return JsonResponse({'success': False, 'error': "Invalid date format."}, status=400)
 
     def event_stream():
-        # Send "started" immediately — this resets the upstream 502 timer
+        # Send "started" immediately - this resets the upstream 502 timer
         yield f"data: {json.dumps({'type': 'started'})}\n\n"
 
         try:
@@ -12137,7 +12137,7 @@ def mass_assign_single_vehicle_api(request, operator_slug):
 
     response = StreamingHttpResponse(event_stream(), content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"
-    response["X-Accel-Buffering"] = "no"  # Disables Nginx buffering — critical for SSE
+    response["X-Accel-Buffering"] = "no"  # Disables Nginx buffering - critical for SSE
     return response
 
 @login_required

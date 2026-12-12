@@ -443,7 +443,7 @@ class LiveryEditRequestTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 302)
-        # Same row, edited in place — no new livery created.
+        # Same row, edited in place - no new livery created.
         self.assertEqual(liverie.objects.filter(name="Source Livery").count(), 1)
         self.source.refresh_from_db()
         self.assertEqual(self.source.colour, "#445566")

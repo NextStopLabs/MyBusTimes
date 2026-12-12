@@ -93,7 +93,7 @@ class TripFromTimetableForm(forms.ModelForm):
                 choices = []
                 for i, start_time in enumerate(start_times):
                     end_time = end_times[i] if i < len(end_times) else None
-                    label = f"{start_time} — {start_stop} ➝ {end_stop}"
+                    label = f"{start_time} - {start_stop} ➝ {end_stop}"
                     choices.append((start_time, label))
 
                 self.fields["start_time_choice"].choices = choices
@@ -143,7 +143,7 @@ class TripFromTimetableForm(forms.ModelForm):
             try:
                 # if times came from the database query, skip timetable-based indexing
                 if self.debug_info["init"].get("source") == "database":
-                    self.debug_info["clean"]["note"] = "Using database times — skipping timetable indexing"
+                    self.debug_info["clean"]["note"] = "Using database times - skipping timetable indexing"
                     start_stop = self.debug_info["init"].get("start_stop", "Unknown Start")
                     end_stop = self.debug_info["init"].get("end_stop", "Unknown End")
                     start_times = self.debug_info["init"].get("trip_times", [])

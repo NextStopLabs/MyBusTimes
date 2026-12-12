@@ -169,7 +169,7 @@ class Command(BaseCommand):
             return
 
         self.stdout.write(
-            f"User: {username} (ID {user.id}) — {len(operator_ids)} operator(s): {operator_ids}"
+            f"User: {username} (ID {user.id}) - {len(operator_ids)} operator(s): {operator_ids}"
         )
 
         qs = Trip.objects.filter(trip_vehicle__operator_id__in=operator_ids)
@@ -182,7 +182,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Trips to archive: {total}")
 
         if dry_run:
-            self.stdout.write(self.style.WARNING("Dry run — no changes made"))
+            self.stdout.write(self.style.WARNING("Dry run - no changes made"))
             return
 
         total_archived = self._process_queryset(qs, chunk_size)

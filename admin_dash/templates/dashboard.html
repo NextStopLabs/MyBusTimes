@@ -16,6 +16,7 @@
   <div class="sp-stat"><b>{{ signups_today }}</b><span>signed up today</span></div>
   <div class="sp-stat"><b>{{ queues_total|default:0 }}{% if open_ticket_count %} + {{ open_ticket_count }}{% endif %}</b><span>queues + open tickets</span></div>
   <div class="sp-stat"><b>{{ warning_count }}</b><span>warnings / 24h</span></div>
+  <div class="sp-stat"><b>{{ ban_count|default:0 }}</b><span>bans / 24h</span></div>
 </div>
 
 <div class="sp-grid">
@@ -46,7 +47,9 @@
   </div>
 
   <div class="sp-card">
-    <h2>Warnings / 24h</h2>
+    <h2>Warnings & Bans / 24h</h2>
+    {% if recent_warnings or recent_bans %}
+    <div class="sp-scroll-list sp-scroll-5">
     {% if recent_warnings %}
     <ul class="sp-list">
       {% for w in recent_warnings %}
@@ -60,7 +63,33 @@
       </li>
       {% endfor %}
     </ul>
-    {% else %}
+    {% endif %}
+    {% if recent_bans %}
+    <ul class="sp-list">
+      {% for b in recent_bans %}
+      <li class="sp-list-row">
+        <span class="sp-grow">
+          {% if b.user %}
+          <a href="/admin/user/{{ b.user.id }}/actions/">{{ b.user.username }}</a>
+          {% elif can_view_ip and b.ip_address %}
+          <span>{{ b.ip_address }}</span>
+          {% elif b.fingerprint %}
+          <span>{{ b.fingerprint|slice:":12" }}…</span>
+          {% else %}
+          <span class="sp-dim">Unknown target</span>
+          {% endif %}
+          <span class="sp-badge sp-badge-danger">Ban</span>
+          <span class="sp-dim">{{ b.get_kind_display }}{% if b.scope == 'feature' and b.feature %} · {{ b.feature }}{% else %} · {{ b.get_scope_display }}{% endif %}{% if b.is_permanent %} · permanent{% endif %}</span>
+          {% if b.reason %}{{ b.reason|truncatechars:100 }}{% endif %}
+          <span class="sp-dim"> · {{ b.created_at|timesince }} ago{% if b.created_by %} by {{ b.created_by.username }}{% endif %}{% if b.source %} · {{ b.source }}{% endif %}</span>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    </div>
+    {% endif %}
+    {% if not recent_warnings and not recent_bans %}
     <div class="sp-empty">None.</div>
     {% endif %}
   </div>

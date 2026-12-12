@@ -11,7 +11,7 @@
 </div>
 
 <form method="get" class="sp-toolbar">
-  <input type="text" name="search" class="sp-input" value="{{ search_query }}" placeholder="Search username, email or IP" />
+  <input type="text" name="search" class="sp-input" value="{{ search_query }}" placeholder="{% if can_view_ip %}Search username, email or IP{% else %}Search username or email{% endif %}" />
   <input type="hidden" name="standing" value="{{ standing }}" />
   <input type="hidden" name="sort" value="{{ current_sort }}" />
   <input type="hidden" name="order" value="{{ current_order }}" />
@@ -30,18 +30,34 @@
   <table class="sp-table">
     <thead>
       <tr>
-        {% for field in sortable_fields %}
         <th>
-          {% if current_sort == field and current_order == 'asc' %}
-          <a href="?search={{ search_query }}&standing={{ standing }}&sort={{ field }}&order=desc">▲ {{ field|title }}</a>
-          {% elif current_sort == field and current_order == 'desc' %}
-          <a href="?search={{ search_query }}&standing={{ standing }}&sort={{ field }}&order=asc">▼ {{ field|title }}</a>
+          {% if current_sort == 'username' and current_order == 'asc' %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=username&order=desc">▲ Username</a>
+          {% elif current_sort == 'username' and current_order == 'desc' %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=username&order=asc">▼ Username</a>
           {% else %}
-          <a href="?search={{ search_query }}&standing={{ standing }}&sort={{ field }}&order=asc">{{ field|title }}</a>
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=username&order=asc">Username</a>
           {% endif %}
         </th>
-        {% endfor %}
         <th>Standing</th>
+        <th>
+          {% if current_sort == 'join_date' and current_order == 'asc' %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=join_date&order=desc">▲ Join Date</a>
+          {% elif current_sort == 'join_date' and current_order == 'desc' %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=join_date&order=asc">▼ Join Date</a>
+          {% else %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=join_date&order=asc">Join Date</a>
+          {% endif %}
+        </th>
+        <th>
+          {% if current_sort == 'last_active' and current_order == 'asc' %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=last_active&order=desc">▲ Last Active</a>
+          {% elif current_sort == 'last_active' and current_order == 'desc' %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=last_active&order=asc">▼ Last Active</a>
+          {% else %}
+          <a href="?search={{ search_query }}&standing={{ standing }}&sort=last_active&order=asc">Last Active</a>
+          {% endif %}
+        </th>
         <th></th>
       </tr>
     </thead>
@@ -61,7 +77,7 @@
         <td><a href="{% url 'user_actions' user.id %}">Manage →</a></td>
       </tr>
       {% empty %}
-      <tr><td colspan="6"><span class="sp-dim">No users found.</span></td></tr>
+      <tr><td colspan="5"><span class="sp-dim">No users found.</span></td></tr>
       {% endfor %}
     </tbody>
   </table>

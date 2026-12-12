@@ -195,7 +195,7 @@
     opacity: 0.55;
   }
   .vehicle-row.already-assigned .board-search-wrapper::after {
-    content: "Already assigned a board for this date — enable override to reassign";
+    content: "Already assigned a board for this date - enable override to reassign";
     display: block;
     font-size: 0.8em;
     margin-top: 0.35rem;
@@ -838,8 +838,8 @@
             {% endif %}
             {% if v.depot or v.vehicle_category %}
             <div class="vehicle-assign-meta">
-              <span class="vehicle-depot">Depot: {{ v.depot|default:"—" }}</span>
-              <span class="vehicle-category-name">Category: {% if v.vehicle_category %}{{ v.vehicle_category }}{% else %}—{% endif %}</span>
+              <span class="vehicle-depot">Depot: {{ v.depot|default:"-" }}</span>
+              <span class="vehicle-category-name">Category: {% if v.vehicle_category %}{{ v.vehicle_category }}{% else %}-{% endif %}</span>
             </div>
             {% endif %}
           </div>
@@ -1730,8 +1730,8 @@
     }
 
     const finalMsg = failCount === 0
-      ? `Done — ${successCount} vehicle(s) logged`
-      : `Done — ${successCount} succeeded, ${failCount} failed`;
+      ? `Done - ${successCount} vehicle(s) logged`
+      : `Done - ${successCount} succeeded, ${failCount} failed`;
     updateProgress(
       assignments.length,
       assignments.length,

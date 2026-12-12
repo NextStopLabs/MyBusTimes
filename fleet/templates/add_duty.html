@@ -1325,12 +1325,12 @@
                           const dirClass = dirRaw === 'inbound' ? 'inbound' : dirRaw === 'outbound' ? 'outbound' : '';
                           const dirText = t.direction ? t.direction : '--';
                           const routeNum = t.route_num || t.route || '';
-                          const legText = (t.origin && t.destination) ? `${escapeHtml(t.origin)} → ${escapeHtml(t.destination)}` : '—';
+                          const legText = (t.origin && t.destination) ? `${escapeHtml(t.origin)} → ${escapeHtml(t.destination)}` : '-';
                           return `
                           <div class="preview-trip-row">
                             <span class="preview-trip-col preview-trip-col-time">${escapeHtml(timeText)}</span>
                             <span class="preview-trip-col preview-trip-col-dir"><span class="preview-trip-direction ${dirClass}">${escapeHtml(dirText)}</span></span>
-                            <span class="preview-trip-col preview-trip-col-route">${routeNum ? escapeHtml(routeNum) : '—'}</span>
+                            <span class="preview-trip-col preview-trip-col-route">${routeNum ? escapeHtml(routeNum) : '-'}</span>
                             <span class="preview-trip-col preview-trip-col-leg">${legText}</span>
                           </div>`;
                         }).join('')}

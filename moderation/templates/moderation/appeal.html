@@ -1,0 +1,167 @@
+{% extends 'mbtbase.html' %}
+{% load static %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/narrow.css' %}">
+<style>
+  .appeal-card {
+    background: var(--background-color, #fff);
+    border: 1px solid var(--border-color-darker, #e5e7eb);
+    border-radius: 12px;
+    padding: 18px;
+    margin: 16px 0;
+  }
+  .appeal-ban {
+    background: #b91c1c;
+    color: #fff;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 16px 0;
+    line-height: 1.5;
+  }
+  .appeal-ok {
+    background: #065f46;
+    color: #fff;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 16px 0;
+    line-height: 1.5;
+  }
+  .appeal-status {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .appeal-pending { background: #fef3c7; color: #92400e; border: 1px solid #fbbf24; }
+  .appeal-approved { background: #d1fae5; color: #065f46; border: 1px solid #34d399; }
+  .appeal-denied { background: #fee2e2; color: #991b1b; border: 1px solid #f87171; }
+  .appeal-meta { color: var(--text-muted, #64748b); font-size: 13px; }
+  .appeal-list { list-style: none; padding: 0; margin: 0; }
+  .appeal-list li { border-top: 1px solid var(--border-color-darker, #e5e7eb); padding: 12px 0; }
+  .appeal-list li:first-child { border-top: 0; }
+  #ban-appeal-form textarea {
+    width: 100%;
+    min-height: 140px;
+    border-radius: 8px;
+    padding: 10px;
+    font-size: 15px;
+  }
+  #ban-appeal-form input[type="email"] {
+    width: 100%;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 15px;
+  }
+  #ban-appeal-form button {
+    margin-top: 10px;
+  }
+</style>
+{% endblock %}
+
+{% block title %}Appeal a ban{% endblock %}
+
+{% block content %}
+<h1>Appeal a ban</h1>
+<p class="appeal-meta">Banned users are read-only everywhere else - this is the one place you can still write to us in-site. Appeals are reviewed by staff. You can also email <a href="mailto:support@mybustimes.cc">support@mybustimes.cc</a>.</p>
+
+{% if is_banned %}
+<div class="appeal-ban" role="alert">
+  <strong style="font-size:16px;">You are banned - this site is read-only.</strong>
+  {% if ban_reasons %}<br><span>Reason: {{ ban_reasons|join:"; " }}</span>{% endif %}
+  {% if ban_permanent %}
+    <br><span>This ban is permanent.</span>
+  {% elif ban_expires_dt %}
+    <br><span>Unban: {{ ban_expires_dt|date:'d M Y H:i' }}</span>
+  {% elif ban_expires_at %}
+    <br><span>Unban: {{ ban_expires_at }}</span>
+  {% endif %}
+  {% if request.user.is_authenticated and warning_points %}
+    <br><span>Warning points: {{ warning_points }}/{{ warning_threshold }}</span>
+  {% endif %}
+</div>
+{% else %}
+<div class="appeal-ok" role="status">
+  <strong>You are not currently banned.</strong>
+  <br><span>You have full access. If you were banned before, you can still see your past appeals below.</span>
+</div>
+{% endif %}
+
+{% if pending_appeal %}
+<div class="appeal-card">
+  <h2 style="margin-top:0;">Appeal awaiting review</h2>
+  <p><span class="appeal-status appeal-pending">Pending review</span></p>
+  <p class="appeal-meta">Submitted {{ pending_appeal.created_at|date:'d M Y H:i' }}{% if pending_appeal.ban_reason_snapshot %} &middot; Ban reason at the time: {{ pending_appeal.ban_reason_snapshot }}{% endif %}</p>
+  <blockquote>{{ pending_appeal.message|linebreaksbr }}</blockquote>
+  <p class="appeal-meta">You can submit another appeal once staff have decided this one. Please do not email multiple times - it slows review down.</p>
+</div>
+{% elif is_banned %}
+<div class="appeal-card">
+  <h2 style="margin-top:0;">Submit an appeal</h2>
+  <p class="appeal-meta">Tell staff what happened and why the ban should be lifted. Be honest - the ban reason, warnings and history above are visible to reviewers. Appeals are usually reviewed within a few days.</p>
+  <form id="ban-appeal-form" method="post" action="{% url 'ban-appeal' %}" data-banned-exempt="true">
+    {% csrf_token %}
+    {% if not request.user.is_authenticated %}
+    <label for="id_contact_email"><strong>Email (so staff can reply)</strong></label>
+    <input id="id_contact_email" type="email" name="contact_email" required maxlength="254" placeholder="you@example.com" value="{{ draft_email|default:'' }}">
+    <br><br>
+    {% endif %}
+    <label for="id_message"><strong>Your appeal (at least {{ appeal_min_length }} characters)</strong></label>
+    <textarea id="id_message" name="message" required minlength="{{ appeal_min_length }}" maxlength="{{ appeal_max_length }}" placeholder="Explain what happened, why it won't happen again, or why you think this is a mistake...">{{ draft_message|default:'' }}</textarea>
+    <p class="appeal-meta"><span id="appeal-count">0</span>/{{ appeal_max_length }} characters. This text is only seen by staff - it will not add warning points.</p>
+    <button type="submit">Submit appeal</button>
+  </form>
+</div>
+<script>
+(function () {
+  var box = document.getElementById('id_message');
+  var count = document.getElementById('appeal-count');
+  if (!box || !count) return;
+  function update() { count.textContent = box.value.length; }
+  box.addEventListener('input', update);
+  update();
+})();
+</script>
+{% endif %}
+
+<div class="appeal-card">
+  <h2 style="margin-top:0;">Your appeals</h2>
+  {% if appeals %}
+  <ul class="appeal-list">
+    {% for a in appeals %}
+    <li>
+      <span class="appeal-status appeal-{{ a.status }}">{{ a.get_status_display }}</span>
+      <span class="appeal-meta"> &middot; #{{ a.pk }} &middot; {{ a.created_at|date:'d M Y H:i' }}</span>
+      <p style="margin:8px 0;">{{ a.message|linebreaksbr }}</p>
+      {% if a.decision_note %}
+      <p class="appeal-meta"><strong>Staff response:</strong> {{ a.decision_note|linebreaksbr }}</p>
+      {% endif %}
+      {% if a.decided_at %}
+      <p class="appeal-meta">Decided {{ a.decided_at|date:'d M Y H:i' }}{% if a.decided_by %} by {{ a.decided_by.username }}{% endif %}</p>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="appeal-meta">No appeals yet.</p>
+  {% endif %}
+</div>
+
+{% if request.user.is_authenticated and warnings %}
+<div class="appeal-card">
+  <h2 style="margin-top:0;">Recent warnings ({{ warning_points }}/{{ warning_threshold }} points)</h2>
+  <ul class="appeal-list">
+    {% for w in warnings %}
+    <li>
+      <span class="appeal-meta">{{ w.created_at|date:'d M Y H:i' }} &middot; +{{ w.points }} point{{ w.points|pluralize }}</span>
+      <p style="margin:8px 0;">{{ w.reason|default:"Warning" }}</p>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="appeal-meta">Reaching {{ warning_threshold }} active points triggers an automatic ban. Cleared or expired warnings stay on record but no longer count.</p>
+</div>
+{% endif %}
+
+<p class="appeal-meta">Read the <a href="/rules/#rules">ban policy</a> and <a href="/rules/#terms">terms</a> before appealing. Abusing the appeal form (spam, abuse towards staff) can extend your ban.</p>
+{% endblock %}

@@ -7,6 +7,10 @@
   /* ============ Staff console design system (sp-*) ============
      Full-bleed app shell. No max-width cap. Theme-aware via the
      site variables, with self-contained fallbacks. */
+  
+  /* ============ Staff console design system (sp-*) ============
+     Full-bleed app shell. No max-width cap. Theme-aware via the
+     site variables, with self-contained fallbacks. */
   :root {
     --sp-rail: 15rem;
     --sp-danger: #e5484d;
@@ -140,7 +144,7 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 1.5rem clamp(1.5rem, 4vw, 3rem) 4rem;
+    padding: 1em !important;
   }
   .sp-topbar {
     display: flex;
@@ -277,6 +281,8 @@
     border-radius: 8px;
     padding: 0.8rem 0.95rem;
     min-width: 0;
+    height: -webkit-fill-available;
+    margin-bottom: 10px;
   }
   .sp-card > h2:first-child,
   .sp-card > h3:first-child {
@@ -407,7 +413,7 @@
     border-left: 4px solid var(--sp-info);
     border-radius: 8px;
     padding: 0.7rem 0.9rem;
-    margin: 0 0 1rem;
+    margin: 1rem 0;
     background: var(--sp-surface);
   }
   .sp-alert-danger {
@@ -514,30 +520,47 @@
   .sp-list-row .sp-grow {
     min-width: 0;
   }
+  .sp-list .sp-sub {
+    display: block;
+    font-size: 0.82rem;
+    color: var(--sp-dim);
+  }
   .sp-list-actions {
     display: flex;
     gap: 0.4rem;
     flex-shrink: 0;
     align-items: center;
   }
+  .sp-scroll-list {
+    max-height: 26rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding-right: .25rem;
+  }
+  .sp-scroll-list.sp-scroll-5 {
+    max-height: 15.5rem;
+  }
   .sp-form-inline {
     display: inline;
   }
   .sp-checks {
-    columns: 2;
-    gap: 1rem;
+    display: grid;
+    gap: 0.35rem 1rem;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
     margin: 0.4rem 0;
   }
   .sp-checks label {
-    display: block;
-    break-inside: avoid;
-    margin-bottom: 0.2rem;
+    display: flex;
+    gap: 0.45rem;
+    align-items: flex-start;
+    margin-bottom: 0;
     font-size: 0.9rem;
+    min-width: 0;
   }
-  @media (min-width: 90rem) {
-    .sp-checks-3 {
-      columns: 3;
-    }
+  .sp-checks label .sp-check {
+    flex-shrink: 0;
+    margin-top: 0.15rem;
   }
   details.sp-details {
     border: 1px solid var(--sp-border);
@@ -573,6 +596,19 @@
   }
   .sp-livery-svg text {
     font-size: 18px;
+    text-anchor: middle;
+    paint-order: stroke;
+  }
+
+  /* Desktop: inline top wrapper + toggle button are not needed */
+  .sp-top {
+    display: contents;
+  }
+  .sp-menu-toggle {
+    display: none;
+  }
+  .sp-nav-wrap {
+    display: contents;
   }
 
   @media (max-width: 60rem) {
@@ -581,41 +617,94 @@
     }
     .sp-side {
       flex: 0 0 auto;
-      flex-direction: row;
-      align-items: center;
-      gap: 0.75rem;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
       border-right: 0;
       border-bottom: 1px solid var(--sp-border);
+      padding: 0;
+      overflow: visible;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--sp-surface);
+    }
+    .sp-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
       padding: 0.5rem 0.75rem;
-      overflow-y: visible;
-      overflow-x: hidden;
+      width: 100%;
     }
     .sp-brand {
       padding: 0;
-      font-size: 0.9rem;
+      font-size: 0.95rem;
       white-space: nowrap;
     }
     .sp-brand small {
       display: none;
     }
-    .sp-nav-section {
+    .sp-menu-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      padding: 0.35rem 0.65rem;
+      border: 1px solid var(--sp-border-strong);
+      border-radius: 8px;
+      background: var(--sp-surface-2);
+      color: var(--sp-ink);
+      font: inherit;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .sp-menu-toggle:hover {
+      border-color: var(--sp-accent);
+    }
+    .sp-nav-wrap {
       display: none;
+      width: 100%;
+      flex-direction: column;
+      padding: 0 0.75rem 0.75rem;
+      max-height: calc(100dvh - 3.25rem);
+      max-height: calc(100svh - 3.25rem);
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    .sp-side.open .sp-nav-wrap {
+      display: flex;
+    }
+    .sp-side.open .sp-menu-toggle .sp-menu-icon {
+      transform: rotate(90deg);
+    }
+    .sp-menu-icon {
+      display: inline-block;
+      transition: transform 0.15s ease;
+    }
+    .sp-nav-section {
+      display: block;
+      padding: 0.75rem 0.5rem 0.25rem;
+    }
+    .sp-nav-section:first-child {
+      padding-top: 0.25rem;
     }
     .sp-nav {
-      display: flex;
-      flex-direction: row;
-      flex-wrap: nowrap;
-      flex: 1;
-      overflow-x: auto;
-      gap: 0.25rem;
+      display: grid;
+      gap: 2px;
+      flex: none;
+      overflow: visible;
     }
     .sp-nav a {
-      white-space: nowrap;
-      padding: 0.35rem 0.6rem;
-      font-size: 0.9rem;
+      white-space: normal;
+      padding: 0.5rem 0.6rem;
+      font-size: 0.95rem;
     }
     .sp-side-foot {
-      display: none;
+      display: grid;
+      margin-top: 0.75rem;
     }
     .sp-main {
       padding-top: 1rem;
@@ -626,8 +715,14 @@
 
 {% block content %}
 <div class="sp-shell">
-  <aside class="sp-side">
-    <div class="sp-brand">Staff<small>MyBusTimes console</small></div>
+  <aside class="sp-side" id="sp-side">
+    <div class="sp-top">
+      <div class="sp-brand">Staff<small>MyBusTimes console</small></div>
+      <button type="button" class="sp-menu-toggle" id="sp-menu-toggle" aria-expanded="false" aria-controls="sp-nav-wrap">
+        <span class="sp-menu-icon" aria-hidden="true">☰</span> Menu
+      </button>
+    </div>
+    <div class="sp-nav-wrap" id="sp-nav-wrap">
     {% with current=request.resolver_match.url_name %}
     <div class="sp-nav-section">Overview</div>
     <ul class="sp-nav">
@@ -636,29 +731,40 @@
     </ul>
     <div class="sp-nav-section">Moderation</div>
     <ul class="sp-nav">
-      <li><a href="{% url 'users-management' %}" {% if current == 'users-management' or current == 'edit-user' or current == 'update-user' or current == 'user_actions' %}aria-current="page"{% endif %}>Users</a></li>
-      <li><a href="{% url 'user_activity_view' %}" {% if current == 'user_activity_view' %}aria-current="page"{% endif %}>Logs</a></li>
+      {% if can_staff_user_view %}<li><a href="{% url 'users-management' %}" {% if current == 'users-management' or current == 'edit-user' or current == 'update-user' or current == 'user_actions' %}aria-current="page"{% endif %}>Users</a></li>{% endif %}
+      {% if can_staff_appeal_review %}<li><a href="{% url 'appeal-reviews' %}" {% if current == 'appeal-reviews' %}aria-current="page"{% endif %}>Appeals</a></li>{% endif %}
+      {% if can_staff_user_view %}<li><a href="{% url 'user_activity_view' %}" {% if current == 'user_activity_view' %}aria-current="page"{% endif %}>Logs</a></li>{% endif %}
+      {% if can_staff_role_manage %}<li><a href="{% url 'roles' %}" {% if current == 'roles' or current == 'role-detail' or current == 'role-create' %}aria-current="page"{% endif %}>Roles</a></li>{% endif %}
     </ul>
     <div class="sp-nav-section">Content</div>
     <ul class="sp-nav">
-      <li><a href="{% url 'applications-management' %}" {% if current == 'applications-management' or current == 'application_detail' %}aria-current="page"{% endif %}>Applications</a></li>
-      <li><a href="{% url 'vehicle-management' %}" {% if current == 'vehicle-management' or current == 'vehicle-approver' or current == 'edit-vehicle' %}aria-current="page"{% endif %}>Vehicles</a></li>
-      <li><a href="{% url 'livery-management' %}" {% if current == 'livery-management' or current == 'livery-approver' or current == 'edit-livery' %}aria-current="page"{% endif %}>Liveries</a></li>
-      <li><a href="{% url 'forum-mod-threads' %}" {% if current == 'forum-mod-threads' or current == 'forum-mod-thread' or current == 'forum-management' %}aria-current="page"{% endif %}>Forum</a></li>
+      {% if can_staff_applications_view %}<li><a href="{% url 'applications-management' %}" {% if current == 'applications-management' or current == 'application_detail' %}aria-current="page"{% endif %}>Applications</a></li>{% endif %}
+      {% if can_staff_vehicle_view %}<li><a href="{% url 'vehicle-management' %}" {% if current == 'vehicle-management' or current == 'vehicle-approver' or current == 'edit-vehicle' %}aria-current="page"{% endif %}>Vehicles</a></li>{% endif %}
+      {% if can_staff_livery_view %}<li><a href="{% url 'livery-management' %}" {% if current == 'livery-management' or current == 'livery-approver' or current == 'edit-livery' %}aria-current="page"{% endif %}>Liveries</a></li>{% endif %}
+      {% if can_staff_forum_manage %}<li><a href="{% url 'forum-mod-threads' %}" {% if current == 'forum-mod-threads' or current == 'forum-mod-thread' or current == 'forum-management' %}aria-current="page"{% endif %}>Forum</a></li>{% endif %}
     </ul>
     <div class="sp-nav-section">System</div>
     <ul class="sp-nav">
-      <li><a href="{% url 'ads-management' %}" {% if current == 'ads-management' or current == 'add-ad' or current == 'edit-ad' %}aria-current="page"{% endif %}>Ads</a></li>
-      <li><a href="{% url 'feature-toggles-management' %}" {% if current == 'feature-toggles-management' %}aria-current="page"{% endif %}>Features</a></li>
-      <li><a href="{% url 'admin-site-links' %}" {% if current == 'admin-site-links' %}aria-current="page"{% endif %}>Links</a></li>
+      {% if can_staff_ad_view %}<li><a href="{% url 'ads-management' %}" {% if current == 'ads-management' or current == 'add-ad' or current == 'edit-ad' %}aria-current="page"{% endif %}>Ads</a></li>{% endif %}
+      {% if can_staff_feature_view %}<li><a href="{% url 'feature-toggles-management' %}" {% if current == 'feature-toggles-management' %}aria-current="page"{% endif %}>Features</a></li>{% endif %}
+      {% if request.user.is_superuser %}<li><a href="{% url 'admin-site-links' %}" {% if current == 'admin-site-links' %}aria-current="page"{% endif %}>Links</a></li>{% endif %}
     </ul>
     {% endwith %}
     <div class="sp-side-foot">
       <span>{{ request.user.username }}</span>
       <a href="/">View site</a>
     </div>
+    </div>
   </aside>
   <main class="sp-main">
+    <noscript>
+      <style>
+        @media (max-width: 60rem) {
+          .sp-nav-wrap { display: flex !important; }
+          .sp-menu-toggle { display: none !important; }
+        }
+      </style>
+    </noscript>
     {% if messages %}
       {% for message in messages %}
         <div class="sp-alert {% if message.tags == 'error' %}sp-alert-danger{% elif message.tags == 'warning' %}sp-alert-warn{% elif message.tags == 'success' %}sp-alert-ok{% endif %}">{{ message }}</div>
@@ -667,4 +773,26 @@
     {% block sp_content %}{% endblock %}
   </main>
 </div>
+<script>
+// Staff mobile nav toggle - lives in the content block (not extra_js) so
+// child templates that override extra_js can't wipe it out.
+(function () {
+  var side = document.getElementById('sp-side');
+  var btn = document.getElementById('sp-menu-toggle');
+  var wrap = document.getElementById('sp-nav-wrap');
+  if (!side || !btn) return;
+  btn.addEventListener('click', function () {
+    var open = side.classList.toggle('open');
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  if (wrap) {
+    wrap.addEventListener('click', function (e) {
+      if (e.target.closest('a') && window.matchMedia('(max-width: 60rem)').matches) {
+        side.classList.remove('open');
+        btn.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+})();
+</script>
 {% endblock %}

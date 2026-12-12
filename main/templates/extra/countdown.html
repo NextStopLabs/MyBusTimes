@@ -145,10 +145,10 @@
         .then(data => { 
           const websitememberstogo = websitegoal - data.total_mbt_members
           const discordmemberstogo = discordgoal - data.total_discord_members          
-          onlineUsersEl.textContent = data.online_mbt_members ?? "—";
-          totalUsersEl.textContent = data.total_mbt_members ?? "—";
-          discordOnlineEl.textContent = data.online_discord_members ?? "—";
-          discordTotalEl.textContent = data.total_discord_members ?? "—";
+          onlineUsersEl.textContent = data.online_mbt_members ?? "-";
+          totalUsersEl.textContent = data.total_mbt_members ?? "-";
+          discordOnlineEl.textContent = data.online_discord_members ?? "-";
+          discordTotalEl.textContent = data.total_discord_members ?? "-";
 
           if (websitememberstogo < 0) {
             websiteGoalEl.textContent = `Website member goal reached! 🎉`

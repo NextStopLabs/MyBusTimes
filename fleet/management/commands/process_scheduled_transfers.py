@@ -20,6 +20,6 @@ class Command(BaseCommand):
                 break
         self.stdout.write(
             self.style.SUCCESS(
-                f"Scheduled transfers processed — moved: {total}."
+                f"Scheduled transfers processed - moved: {total}."
             )
         )

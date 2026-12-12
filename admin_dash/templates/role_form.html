@@ -1,0 +1,25 @@
+{% extends 'adminbase.html' %}
+{% block title %}New role{% endblock %}
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="{% url 'roles' %}">Roles</a> › New</p>
+    <h1 class="sp-title">New role</h1>
+  </div>
+</div>
+<form method="post">
+  {% csrf_token %}
+  <div class="sp-field" style="max-width:24rem;"><span>Name (e.g. Mod, Mod Manager, Leadership)</span><input name="name" class="sp-input" required /></div>
+  {% for g in grouped %}
+  <div class="sp-card" style="margin-bottom:.85rem;">
+    <h2>{{ g.group }}</h2>
+    <div class="sp-checks">
+      {% for p in g.perms %}
+      <label title="{{ p.description }}"><input type="checkbox" class="sp-check" name="permissions" value="{{ p.name }}" {% if p.name in selected %}checked{% endif %}> <span><strong>{{ p.label }}</strong><br><span class="sp-dim" style="font-weight:400;"><code class="sp-code">{{ p.name }}</code>{% if p.description %} · {{ p.description }}{% endif %}</span></span></label>
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+  <p><button class="sp-btn sp-btn-primary" type="submit">Create role</button> <a class="sp-btn" href="{% url 'roles' %}">Cancel</a></p>
+</form>
+{% endblock %}

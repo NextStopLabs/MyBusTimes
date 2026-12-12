@@ -40,7 +40,7 @@ Browser: {user_agent}
 
 If this wasn't you, please change your password immediately.
 
-— The MyBusTimes Team
+- The MyBusTimes Team
 """,
         from_email=settings.DEFAULT_FROM_EMAIL,
         recipient_list=[user.email],

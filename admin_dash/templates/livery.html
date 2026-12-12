@@ -19,34 +19,40 @@
 
 {% if approver %}
 <div class="sp-alert sp-alert-danger"><strong>Do not approve liveries that</strong> have no name, have inappropriate names, or are incomplete.</div>
-<div class="sp-alert sp-alert-warn"><strong>Edit liveries that</strong> lack a matched left/right or a background colour — or leave them for someone else.</div>
+<div class="sp-alert sp-alert-warn"><strong>Edit liveries that</strong> lack a matched left/right or a background colour - or leave them for someone else.</div>
+<div class="sp-alert"><strong>Tip:</strong> Typically the ideal stroke colour is one that matches the majority of the background.</div>
 {% endif %}
 
-<div class="sp-toolbar">
-  <input type="text" id="search-box" class="sp-input" placeholder="Search liveries..." style="min-width:16rem;" />
-</div>
+<div>
+  <div style="background:transparent;border:0;padding-left:0;padding-right:0;">
+    <h2>{% if approver %}Pending liveries{% else %}Liveries{% endif %}</h2>
+    <div class="sp-toolbar">
+      <input type="text" id="search-box" class="sp-input" placeholder="Search liveries..." style="min-width:16rem;flex:1;" value="{{ search_query|default:'' }}" />
+    </div>
 
-<div class="sp-table-wrap">
-  <table class="sp-table">
-    <thead>
-      <tr><th>Name</th><th></th><th>Left</th><th>Right</th><th></th><th>Added by</th><th colspan="2"></th></tr>
-    </thead>
-    <tbody id="livery-table-body">
-      {% include 'partials/livery_table.html' %}
-    </tbody>
-  </table>
-</div>
+    <div class="sp-table-wrap">
+      <table class="sp-table">
+        <thead>
+          <tr><th>Name</th><th></th><th>Left</th><th>Right</th><th>Added by</th><th colspan="2"></th></tr>
+        </thead>
+        <tbody id="livery-table-body">
+          {% include 'partials/livery_table.html' %}
+        </tbody>
+      </table>
+    </div>
 
-<div class="sp-pagination">
-  {% if page_obj.has_previous %}
-  <a class="sp-btn sp-btn-sm" href="?page=1&q={{ request.GET.q|default:'' }}">First</a>
-  <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.previous_page_number }}&q={{ request.GET.q|default:'' }}">Previous</a>
-  {% endif %}
-  <span class="sp-dim">Page {{ page_obj.number }}</span>
-  {% if page_obj.has_next %}
-  <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.next_page_number }}&q={{ request.GET.q|default:'' }}">Next</a>
-  <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.paginator.num_pages }}&q={{ request.GET.q|default:'' }}">Last</a>
-  {% endif %}
+    <div class="sp-pagination">
+      {% if page_obj.has_previous %}
+      <a class="sp-btn sp-btn-sm" href="?page=1&q={{ request.GET.q|default:'' }}">First</a>
+      <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.previous_page_number }}&q={{ request.GET.q|default:'' }}">Previous</a>
+      {% endif %}
+      <span class="sp-dim">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+      {% if page_obj.has_next %}
+      <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.next_page_number }}&q={{ request.GET.q|default:'' }}">Next</a>
+      <a class="sp-btn sp-btn-sm" href="?page={{ page_obj.paginator.num_pages }}&q={{ request.GET.q|default:'' }}">Last</a>
+      {% endif %}
+    </div>
+  </div>
 </div>
 
 <script>
