@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import AltLink, Ban, BanAppeal, ModEvent, Warning
+from .models import AltLink, Ban, BanAppeal, ModEvent, SharedIP, Warning
 
 
 @admin.register(Ban)
@@ -53,4 +53,13 @@ class BanAppealAdmin(admin.ModelAdmin):
                      'ban_reason_snapshot', 'ip_address')
     raw_id_fields = ('user', 'ban', 'decided_by')
     readonly_fields = ('created_at', 'decided_at')
+    date_hierarchy = 'created_at'
+
+
+@admin.register(SharedIP)
+class SharedIPAdmin(admin.ModelAdmin):
+    list_display = ('ip_address', 'kind', 'note', 'created_by', 'created_at')
+    list_filter = ('kind', 'created_at')
+    search_fields = ('ip_address', 'note')
+    raw_id_fields = ('created_by',)
     date_hierarchy = 'created_at'

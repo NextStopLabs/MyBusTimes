@@ -1,0 +1,58 @@
+{% extends "adminbase.html" %}
+{% block title %}Shared IPs{% endblock %}
+
+{% block sp_content %}
+<div class="sp-topbar">
+  <div>
+    <p class="sp-crumbs"><a href="/admin/">Staff</a> › Shared IPs</p>
+    <h1 class="sp-title">Shared / mobile IPs</h1>
+  </div>
+</div>
+
+<p class="sp-dim">Flagged IPs are ignored by alt-account scans and the signup flagger (e.g. mobile carrier CGNAT, Cloudflare edge IPs like 162.158.x.x, corporate/school NAT). Flagging does not affect IP bans.</p>
+
+{% if can_manage_shared_ip %}
+<div class="sp-card" style="margin-bottom:1rem;">
+  <h2 style="margin-top:0;">Flag an IP as shared</h2>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="op" value="flag" />
+    <div class="sp-form-row">
+      <input name="ip_address" class="sp-input" placeholder="e.g. 162.158.33.192" required style="flex:1;min-width:12rem;" />
+      <select name="kind" class="sp-select">
+        {% for value, label in shared_ip_kinds %}
+        <option value="{{ value }}" {% if value == 'mobile' %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <input name="note" class="sp-input" placeholder="Note (optional)" style="flex:2;min-width:12rem;" />
+      <button class="sp-btn sp-btn-sm" type="submit">Flag IP</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+<div class="sp-card">
+  <h2 style="margin-top:0;">Flagged IPs ({{ shared_ips|length }})</h2>
+  {% if shared_ips %}
+  <ul class="sp-list">
+    {% for s in shared_ips %}
+    <li class="sp-list-row">
+      <span class="sp-grow"><code class="sp-code">{% if can_view_ip %}{{ s.ip_address }}{% else %}Hidden{% endif %}</code> <span class="sp-badge">{{ s.get_kind_display }}</span> <span class="sp-dim">· flagged {{ s.created_at|timesince }} ago{% if s.created_by %} by {{ s.created_by.username }}{% endif %}</span>{% if s.note %}<span class="sp-sub">{{ s.note }}</span>{% endif %}</span>
+      {% if can_manage_shared_ip %}
+      <span class="sp-list-actions">
+        <form method="post" class="sp-form-inline">
+          {% csrf_token %}
+          <input type="hidden" name="op" value="unflag" />
+          <input type="hidden" name="ip_address" value="{{ s.ip_address }}" />
+          <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Unflag {{ s.ip_address }}? It will count towards alt detection again.')">Unflag</button>
+        </form>
+      </span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="sp-empty">No shared IPs flagged yet. Flag 162.158.33.192 above to stop the false alt links.</div>
+  {% endif %}
+</div>
+{% endblock %}

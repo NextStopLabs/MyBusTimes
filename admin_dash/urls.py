@@ -25,6 +25,7 @@ urlpatterns = [
     path('live-activity/', live_activity_view, name='live_activity'),
     path('live-activity/api/', live_activity_api, name='live_activity_api'),
     path('user/<int:user_id>/actions/', user_actions_view, name='user_actions'),
+    path('shared-ips/', shared_ips_view, name='shared-ips'),
     path('appeals/', appeal_reviews_view, name='appeal-reviews'),
     path('submit-ban-user/<int:user_id>/', submit_ban_user, name='submit-ban-user'),
     path('submit-ip-ban-user/<int:user_id>/', submit_ip_ban_user, name='submit-ip-ban-user'),

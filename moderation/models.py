@@ -177,6 +177,8 @@ class ModEvent(models.Model):
         ('word_hit', 'Banned-word hit'),
         ('alt_flagged', 'Alt account flagged'),
         ('alt_dismissed', 'Alt link dismissed'),
+        ('shared_ip_flag', 'Shared IP flagged'),
+        ('shared_ip_unflag', 'Shared IP unflagged'),
         ('note', 'Moderator note'),
         ('appeal_submitted', 'Ban appeal submitted'),
         ('appeal_approved', 'Ban appeal approved'),
@@ -321,3 +323,44 @@ class AltLink(models.Model):
         if self.user_id and self.linked_user_id and self.user_id > self.linked_user_id:
             self.user_id, self.linked_user_id = self.linked_user_id, self.user_id
         return super().save(*args, **kwargs)
+
+
+class SharedIP(models.Model):
+    """An IP known to be shared by many unrelated users.
+
+    Mobile carrier CGNAT, Cloudflare edge IPs (e.g. 162.158.x.x when
+    ``CF-Connecting-IP`` is missing), corporate/school NAT, public wifi...
+    Flagging an IP here excludes it from alt-account / shared-IP detection
+    (``find_alts`` and the signup flagger) so staff don't get flooded with
+    false "Shared IP" links. It does NOT affect IP bans.
+    """
+
+    KIND_MOBILE = 'mobile'
+    KIND_CGNAT = 'cgnat'
+    KIND_CLOUDFLARE = 'cloudflare'
+    KIND_CORPORATE = 'corporate'
+    KIND_PUBLIC_WIFI = 'public_wifi'
+    KIND_OTHER = 'other'
+    KIND_CHOICES = (
+        (KIND_MOBILE, 'Mobile carrier (CGNAT)'),
+        (KIND_CGNAT, 'CGNAT / ISP NAT'),
+        (KIND_CLOUDFLARE, 'Cloudflare / proxy edge'),
+        (KIND_CORPORATE, 'Corporate / school NAT'),
+        (KIND_PUBLIC_WIFI, 'Public wifi / hotspot'),
+        (KIND_OTHER, 'Other shared IP'),
+    )
+
+    ip_address = models.GenericIPAddressField(unique=True, db_index=True)
+    kind = models.CharField(max_length=12, choices=KIND_CHOICES, default=KIND_MOBILE, db_index=True)
+    note = models.TextField(blank=True, null=True)
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='shared_ips_flagged',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.ip_address} ({self.get_kind_display()})'

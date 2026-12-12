@@ -92,6 +92,20 @@ def process_signup_flag(user_id):
         SuspiciousSignupAlert.objects.filter(pk=alert.pk).update(webhook_sent_at=timezone.now())
 
 
+def _excluded_shared_ips(ip_values):
+    """Return the subset of ip_values flagged as shared/mobile (exempt)."""
+    try:
+        from moderation.services import get_shared_ip_map as _get_map
+        shared = _get_map() or {}
+    except Exception:
+        try:
+            from moderation.models import SharedIP
+            shared = {str(r): True for r in SharedIP.objects.values_list('ip_address', flat=True)}
+        except Exception:
+            return set()
+    return {str(v) for v in (ip_values or []) if str(v) in shared}
+
+
 def assess_user_suspicion(user):
     score = 0
     reasons = []
@@ -106,6 +120,16 @@ def assess_user_suspicion(user):
         normalized = normalize_ip(value)
         if normalized and normalized not in ip_values:
             ip_values.append(normalized)
+
+    # Flagged shared/mobile IPs (e.g. 162.158.33.192) are exempt from
+    # shared-IP suspicion - they would otherwise false-positive everyone.
+    if ip_values:
+        try:
+            excluded = _excluded_shared_ips(ip_values)
+        except Exception:
+            excluded = set()
+        if excluded:
+            ip_values = [v for v in ip_values if v not in excluded]
 
     if not email:
         score += 2
@@ -151,6 +175,18 @@ def assess_user_suspicion(user):
 
 
 def find_users_sharing_ips(user, ip_values):
+    ip_values = [v for v in (ip_values or []) if v]
+    if not ip_values:
+        return []
+    # Don't treat flagged shared/mobile IPs as evidence of alts.
+    try:
+        excluded = _excluded_shared_ips(ip_values)
+        if excluded:
+            ip_values = [v for v in ip_values if v not in excluded]
+    except Exception:
+        pass
+    if not ip_values:
+        return []
     current_user_ids = set(
         CustomUser.objects.filter(last_ip__in=ip_values)
         .exclude(pk=user.pk)

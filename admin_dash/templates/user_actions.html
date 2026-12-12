@@ -495,9 +495,19 @@
           {% for entry in mod_alts %}
           <li class="sp-list-row">
             <span class="sp-grow"><a href="/admin/user/{{ entry.other.id }}/actions/">{{ entry.other.username }}</a> <span class="sp-badge">{{ entry.link.link_type }}</span>{% if entry.link.detail %}<span class="sp-sub">{{ entry.link.detail }}</span>{% endif %}{% if entry.link.dismissed %} <span class="sp-badge">dismissed</span>{% endif %}</span>
-            {% if not entry.link.dismissed %}
-            {% if can_ban or can_unban %}
             <span class="sp-list-actions">
+              {% if entry.link.link_type == 'ip' and not entry.link.dismissed and can_manage_shared_ip and can_view_ip %}
+              <form method="post" class="sp-form-inline" title="Flag this IP as shared/mobile so it stops creating alt links">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="flag_ip_shared" />
+                <input type="hidden" name="next_tab" value="alts" />
+                <input type="hidden" name="ip_address" value="{% if entry.other.last_ip %}{{ entry.other.last_ip }}{% else %}{{ target.last_ip }}{% endif %}" />
+                <input type="hidden" name="kind" value="mobile" />
+                <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Flag this IP as shared/mobile? Future alt scans will ignore it and open links will be dismissed.')">Flag IP as shared</button>
+              </form>
+              {% endif %}
+              {% if not entry.link.dismissed %}
+              {% if can_ban or can_unban %}
               <form method="post" class="sp-form-inline">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="dismiss_alt" />
@@ -505,9 +515,9 @@
                 <input type="hidden" name="link_id" value="{{ entry.link.id }}" />
                 <button class="sp-btn sp-btn-sm" type="submit">Dismiss</button>
               </form>
+              {% endif %}
+              {% endif %}
             </span>
-            {% endif %}
-            {% endif %}
           </li>
           {% empty %}
           <div class="sp-empty">No linked accounts found.</div>
@@ -520,6 +530,66 @@
           <button class="sp-btn sp-btn-sm" type="submit">Re-scan for alts</button>
         </form>
       </div>
+      {% if can_view_ip %}
+      <div class="sp-card">
+        <h2>Shared / mobile IPs</h2>
+        <p class="sp-dim">Flag carrier CGNAT, Cloudflare edge (e.g. 162.158.x.x) or corporate NAT IPs here. Flagged IPs are ignored by alt scans and the signup flagger - they do not affect IP bans.</p>
+        {% if last_ip_shared %}
+        <p><code class="sp-code">{{ last_ip_shared.ip_address }}</code> <span class="sp-badge sp-badge-ok">flagged as shared ({{ last_ip_shared.get_kind_display }})</span></p>
+        {% if last_ip_shared.note %}<p class="sp-dim">{{ last_ip_shared.note }}</p>{% endif %}
+        {% if can_manage_shared_ip %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="unflag_ip_shared" />
+          <input type="hidden" name="next_tab" value="alts" />
+          <input type="hidden" name="ip_address" value="{{ last_ip_shared.ip_address }}" />
+          <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Unflag this IP? It will count towards alt detection again.')">Unflag this IP</button>
+        </form>
+        {% endif %}
+        {% elif target.last_ip and can_manage_shared_ip %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="flag_ip_shared" />
+          <input type="hidden" name="next_tab" value="alts" />
+          <div class="sp-field"><span>IP to flag</span><input name="ip_address" class="sp-input" value="{{ target.last_ip }}" /></div>
+          <div class="sp-field"><span>Type</span>
+            <select name="kind" class="sp-select">
+              {% for value, label in shared_ip_kinds %}
+              <option value="{{ value }}" {% if value == 'mobile' %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="sp-field"><span>Note (optional)</span><input name="note" class="sp-input" placeholder="e.g. mobile carrier CGNAT" /></div>
+          <button class="sp-btn sp-btn-sm" type="submit" onclick="return confirm('Flag this IP as shared? Open alt links for it will be dismissed.')">Flag IP as shared/mobile</button>
+        </form>
+        {% elif target.last_ip %}
+        <p><code class="sp-code">{% if masked_last_ip %}{{ masked_last_ip }}{% else %}{{ target.last_ip }}{% endif %}</code> <span class="sp-dim">not flagged</span></p>
+        {% else %}
+        <div class="sp-empty">No IP on record for this user.</div>
+        {% endif %}
+        {% if shared_ips %}
+        <h3>Flagged IPs on this account</h3>
+        <ul class="sp-list">
+          {% for s in shared_ips %}
+          <li class="sp-list-row"><span class="sp-grow"><code class="sp-code">{{ s.ip_address }}</code> <span class="sp-badge">{{ s.get_kind_display }}</span>{% if s.note %}<span class="sp-sub">{{ s.note }}</span>{% endif %}</span>
+            {% if can_manage_shared_ip %}
+            <span class="sp-list-actions">
+              <form method="post" class="sp-form-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="unflag_ip_shared" />
+                <input type="hidden" name="next_tab" value="alts" />
+                <input type="hidden" name="ip_address" value="{{ s.ip_address }}" />
+                <button class="sp-btn sp-btn-sm" type="submit">Unflag</button>
+              </form>
+            </span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        <p class="sp-dim"><a href="{% url 'shared-ips' %}">Manage all shared IPs</a></p>
+      </div>
+      {% endif %}
     </div>
   </section>
 </div>

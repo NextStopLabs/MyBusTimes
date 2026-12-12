@@ -1327,7 +1327,14 @@ def _levenshtein_within(a, b, max_dist):
 
 
 def _similar_handles(a, b):
-    """Same stripped base (kai vs kai1) or a tiny typo (kai vs kia)."""
+    """Same stripped base (kai vs kai1), a tiny typo, or an extension.
+
+    Ban-evasion alts are usually the same name plus something:
+    ``ohtlover`` vs ``ohtlovertiktok`` / ``ohtlovertiktoker``. A pure
+    1-2 char edit-distance check misses those, so one handle being a
+    prefix/substring of the other also counts (with a minimum length
+    to avoid ``bob`` vs ``bobby`` style false positives).
+    """
     base_a, base_b = _handle_base(a), _handle_base(b)
     if not base_a or not base_b:
         return False
@@ -1337,8 +1344,182 @@ def _similar_handles(a, b):
     shortest = min(len(base_a), len(base_b))
     if shortest < 3:
         return False
+    # One handle extends the other: ohtlover vs ohtlovertiktok.
+    # Prefix match is the classic ban-evasion shape.
+    if base_a.startswith(base_b) or base_b.startswith(base_a):
+        if shortest >= 4:
+            return True
+    # Containment elsewhere (xxohtloverxx) - slightly stricter.
+    if shortest >= 5 and (base_a in base_b or base_b in base_a):
+        return True
     max_dist = 1 if shortest < 5 else 2
     return _levenshtein_within(base_a, base_b, max_dist)
+
+
+# ---------------------------------------------------------------------------
+# Shared / mobile IPs (known CGNAT, Cloudflare edge, corporate NAT...)
+# ---------------------------------------------------------------------------
+
+_SHARED_IPS_CACHE_KEY = 'mod:shared-ips:v1'
+_SHARED_IPS_CACHE_TIMEOUT = 300
+
+
+def get_shared_ip_map():
+    """Return {ip_string: {'kind': ..., 'note': ...}} for flagged shared IPs.
+
+    Cached for 5 minutes; fail-open to {} so alt detection never breaks.
+    """
+    try:
+        cached = cache.get(_SHARED_IPS_CACHE_KEY)
+    except Exception:
+        cached = None
+    if isinstance(cached, dict):
+        return cached
+    data = {}
+    try:
+        from .models import SharedIP
+        for row in SharedIP.objects.all().values('ip_address', 'kind', 'note'):
+            ip = str(row.get('ip_address') or '').strip()
+            if ip:
+                data[ip] = {'kind': row.get('kind') or 'mobile',
+                            'note': row.get('note') or ''}
+    except Exception:
+        return {}
+    try:
+        cache.set(_SHARED_IPS_CACHE_KEY, data, _SHARED_IPS_CACHE_TIMEOUT)
+    except Exception:
+        pass
+    return data
+
+
+def _invalidate_shared_ip_cache():
+    try:
+        cache.delete(_SHARED_IPS_CACHE_KEY)
+    except Exception:
+        pass
+
+
+def is_shared_ip(ip):
+    """True if this IP has been flagged as shared/mobile (exempt from alts)."""
+    if not ip:
+        return False
+    try:
+        return str(ip).strip() in get_shared_ip_map()
+    except Exception:
+        return False
+
+
+def filter_shared_ips(ips):
+    """Split an IP list into (usable, shared) preserving order as strings."""
+    try:
+        shared = get_shared_ip_map()
+    except Exception:
+        shared = {}
+    usable, flagged = [], []
+    for ip in (ips or []):
+        if ip is None:
+            continue
+        text = str(ip).strip()
+        if not text:
+            continue
+        if text in shared:
+            if text not in flagged:
+                flagged.append(text)
+        elif text not in usable:
+            usable.append(text)
+    return usable, flagged
+
+
+def mark_shared_ip(ip, kind='mobile', note='', actor=None, dismiss_existing=True):
+    """Flag an IP as shared/mobile so alt detection ignores it.
+
+    Returns ``(shared_ip, created)``. ``dismiss_existing`` auto-dismisses
+    open ``AltLink`` rows whose detail mentions the IP, so old false
+    positives (like 162.158.33.192) disappear from the Alts tab.
+    """
+    from .models import SharedIP
+    import ipaddress as _ipmod
+    text = (str(ip or '').strip())
+    if not text:
+        return None, False
+    try:
+        text = str(_ipmod.ip_address(text))
+    except ValueError:
+        return None, False
+    valid_kinds = {c for c, _ in SharedIP.KIND_CHOICES}
+    if kind not in valid_kinds:
+        kind = SharedIP.KIND_MOBILE
+    obj, created = SharedIP.objects.get_or_create(
+        ip_address=text,
+        defaults={'kind': kind, 'note': note or '', 'created_by': actor},
+    )
+    if not created:
+        changed = []
+        if obj.kind != kind:
+            obj.kind = kind
+            changed.append('kind')
+        if (note or '') and obj.note != note:
+            obj.note = note
+            changed.append('note')
+        if changed:
+            try:
+                obj.save(update_fields=changed)
+            except Exception:
+                pass
+    _invalidate_shared_ip_cache()
+    try:
+        log_event(subject=None, actor=actor, action='shared_ip_flag',
+                  details=f'{text} flagged as shared ({obj.kind}). {note or ""}'.strip(),
+                  ip=text, meta={'kind': obj.kind})
+    except Exception:
+        pass
+    if dismiss_existing:
+        try:
+            dismiss_shared_ip_links(text, actor=actor)
+        except Exception:
+            pass
+    return obj, created
+
+
+def unmark_shared_ip(ip, actor=None):
+    """Remove a shared-IP flag. Returns True if a row was deleted."""
+    from .models import SharedIP
+    text = str(ip or '').strip()
+    if not text:
+        return False
+    try:
+        deleted, _ = SharedIP.objects.filter(ip_address=text).delete()
+    except Exception:
+        return False
+    _invalidate_shared_ip_cache()
+    if deleted:
+        try:
+            log_event(subject=None, actor=actor, action='shared_ip_unflag',
+                      details=f'{text} unflagged as shared IP.', ip=text)
+        except Exception:
+            pass
+    return bool(deleted)
+
+
+def dismiss_shared_ip_links(ip, actor=None):
+    """Dismiss open shared-IP AltLinks mentioning this IP. Returns count."""
+    from .models import AltLink
+    text = str(ip or '').strip()
+    if not text:
+        return 0
+    try:
+        qs = AltLink.objects.filter(link_type='ip', dismissed=False, detail__icontains=text)
+        count = qs.update(dismissed=True)
+        if count and actor is not None:
+            try:
+                log_event(subject=None, actor=actor, action='alt_dismissed',
+                          details=f'Dismissed {count} alt link(s) for shared IP {text}.',
+                          ip=text, meta={'ip': text, 'count': count})
+            except Exception:
+                pass
+        return int(count or 0)
+    except Exception:
+        return 0
 
 
 def find_alts(user, limit=20):
@@ -1358,9 +1539,10 @@ def find_alts(user, limit=20):
                           {'email': user.email})
 
     # 1b. Similar email: same domain + same/similar local part
-    #     (kai@kaicoding.cc vs kai1@kaicoding.cc). Exact-match above misses
-    #     these. Prefix query keeps the candidate set small and bounded;
-    #     the fuzzy work happens in Python on <=50 rows.
+    #     (kai@kaicoding.cc vs kai1@kaicoding.cc, ohtlover variants).
+    #     Short-prefix query keeps the candidate set small and bounded and
+    #     works in both directions (short -> long and long -> short);
+    #     the fuzzy work happens in Python on <=100 rows.
     if getattr(user, 'email', None) and '@' in (user.email or ''):
         try:
             _local, _domain = user.email.strip().rsplit('@', 1)
@@ -1368,10 +1550,15 @@ def find_alts(user, limit=20):
             _core = _local.split('+')[0]
             _base = _handle_base(_core)
             if _domain and _base:
+                _eprefix = _base[:4] if len(_base) >= 4 else _base
+                _seen_email_ids = {u.pk for u, t, _, _ in found if t == 'email'}
                 for other in User.objects.filter(
-                        email__istartswith=_base).exclude(pk=user.pk)[:50]:
+                        email__istartswith=_eprefix,
+                        email__iendswith=f'@{_domain}').exclude(pk=user.pk)[:100]:
                     if len(found) >= limit:
                         break
+                    if other.pk in _seen_email_ids:
+                        continue
                     _oemail = getattr(other, 'email', None) or ''
                     if '@' not in _oemail:
                         continue
@@ -1385,20 +1572,23 @@ def find_alts(user, limit=20):
                         continue
                     detail = f'Similar email address ({_oemail})'
                     found.append((other, 'email', detail, {'email': _oemail}))
+                    _seen_email_ids.add(other.pk)
                     link_alt_pair(user, other, 'email',
                                   f'Similar email: {_oemail}', {'email': _oemail})
         except Exception:
             pass
 
     # 1c. Similar username (Kai vs kai1 - same base plus trailing digits,
-    #     or a 1-2 char typo). The AltLink 'username' type existed from the
-    #     initial migration but nothing ever created it - this was the gap.
+    #     a 1-2 char typo, or an extension like ohtlover vs ohtlovertiktok).
+    #     Short-prefix query (first 4 chars) works in both directions so
+    #     scanning the long variant still finds the short original.
     _uname = getattr(user, 'username', None)
     _ubase = _handle_base(_uname)
     if _ubase and len(_ubase) >= 2:
         try:
+            _uprefix = _ubase[:4] if len(_ubase) >= 4 else _ubase
             for other in User.objects.filter(
-                    username__istartswith=_ubase).exclude(pk=user.pk)[:50]:
+                    username__istartswith=_uprefix).exclude(pk=user.pk)[:100]:
                 if len(found) >= limit:
                     break
                 _ouname = getattr(other, 'username', None)
@@ -1413,8 +1603,12 @@ def find_alts(user, limit=20):
             pass
 
     # 2. Shared IPs (current fields only - history table is huge, skip it).
+    # Flagged shared/mobile IPs (CGNAT, Cloudflare edge like 162.158.x.x,
+    # corporate NAT...) are excluded so they don't flood the Alts tab.
     ips = [v for v in (getattr(user, 'last_ip', None),
                        getattr(user, 'last_login_ip', None)) if v]
+    if ips:
+        ips, _skipped_shared = filter_shared_ips([str(v) for v in ips])
     if ips:
         others = User.objects.filter(
             Q(last_ip__in=ips) | Q(last_login_ip__in=ips)

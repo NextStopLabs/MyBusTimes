@@ -732,6 +732,7 @@
     <div class="sp-nav-section">Moderation</div>
     <ul class="sp-nav">
       {% if can_staff_user_view %}<li><a href="{% url 'users-management' %}" {% if current == 'users-management' or current == 'edit-user' or current == 'update-user' or current == 'user_actions' %}aria-current="page"{% endif %}>Users</a></li>{% endif %}
+      {% if can_staff_user_view %}<li><a href="{% url 'shared-ips' %}" {% if current == 'shared-ips' %}aria-current="page"{% endif %}>Shared IPs</a></li>{% endif %}
       {% if can_staff_appeal_review %}<li><a href="{% url 'appeal-reviews' %}" {% if current == 'appeal-reviews' %}aria-current="page"{% endif %}>Appeals</a></li>{% endif %}
       {% if can_staff_user_view %}<li><a href="{% url 'user_activity_view' %}" {% if current == 'user_activity_view' %}aria-current="page"{% endif %}>Logs</a></li>{% endif %}
       {% if can_staff_role_manage %}<li><a href="{% url 'roles' %}" {% if current == 'roles' or current == 'role-detail' or current == 'role-create' %}aria-current="page"{% endif %}>Roles</a></li>{% endif %}

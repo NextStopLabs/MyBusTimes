@@ -86,6 +86,8 @@ ACTION_TAB_MAP = {
     "clear_warnings": "moderation",
     "refresh_alts": "alts",
     "dismiss_alt": "alts",
+    "flag_ip_shared": "alts",
+    "unflag_ip_shared": "alts",
     "ban_device": "moderation",
     "unban_device": "moderation",
     "ban_user_devices": "moderation",
@@ -1133,6 +1135,43 @@ def user_actions_view(request, user_id):
             except Exception:
                 pass
             return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
+        # Flag an IP as shared/mobile (exempt from alt detection)
+        if action == "flag_ip_shared":
+            if not (has_permission(request.user, 'user_ban') or has_permission(request.user, 'ip_ban')):
+                return redirect('/admin/permission-denied/')
+            try:
+                from moderation import services as _mod
+                ip_value = (request.POST.get('ip_address') or '').strip() or getattr(target, 'last_ip', None)
+                kind = (request.POST.get('kind') or 'mobile').strip() or 'mobile'
+                note = (request.POST.get('note') or '').strip()
+                if ip_value:
+                    obj, created = _mod.mark_shared_ip(ip_value, kind=kind, note=note, actor=request.user)
+                    if obj:
+                        if created:
+                            messages.success(request, f"{obj.ip_address} flagged as shared ({obj.get_kind_display()}) - future alt scans will ignore it, and old links were dismissed.")
+                        else:
+                            messages.success(request, f"{obj.ip_address} already flagged as shared - old links dismissed.")
+                    else:
+                        messages.error(request, "Could not flag that IP (invalid address?).")
+                else:
+                    messages.error(request, "No IP address to flag.")
+            except Exception:
+                messages.error(request, "Failed to flag shared IP.")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
+        # Remove a shared/mobile IP flag
+        if action == "unflag_ip_shared":
+            if not (has_permission(request.user, 'user_ban') or has_permission(request.user, 'ip_ban')):
+                return redirect('/admin/permission-denied/')
+            try:
+                from moderation import services as _mod
+                ip_value = (request.POST.get('ip_address') or '').strip()
+                if ip_value and _mod.unmark_shared_ip(ip_value, actor=request.user):
+                    messages.success(request, f"{ip_value} unflagged - it will count towards alt detection again.")
+                else:
+                    messages.error(request, "Could not unflag that IP.")
+            except Exception:
+                messages.error(request, "Failed to unflag shared IP.")
+            return redirect(_user_actions_url(user_id, action, request.POST.get("next_tab") or request.GET.get("tab")))
         # Save admin notes
         if action == "save_admin_notes":
             if not has_permission(request.user, 'user_edit'):
@@ -1245,6 +1284,8 @@ def user_actions_view(request, user_id):
     mod_alts = []
     mod_active_bans = []
     mod_appeals = []
+    shared_ips = []
+    last_ip_shared = None
     try:
         from moderation import services as _mod
         mod_warnings = _mod.user_warnings(target, limit=50)
@@ -1264,6 +1305,26 @@ def user_actions_view(request, user_id):
             mod_appeals = []
     except Exception:
         pass
+    # Shared/mobile IPs: which flagged IPs touch this user, and is their
+    # current last_ip flagged? (Only queried when staff can see IPs.)
+    can_manage_shared_ip = bool(can_ban or can_ip_ban)
+    try:
+        if can_view_ip:
+            from moderation.models import SharedIP
+            _user_ips = {str(getattr(target, 'last_ip', None) or '').strip(),
+                         str(getattr(target, 'last_login_ip', None) or '').strip()} - {''}
+            if _user_ips:
+                shared_ips = list(SharedIP.objects.filter(ip_address__in=_user_ips))
+            if last_ip:
+                last_ip_shared = SharedIP.objects.filter(ip_address=str(last_ip).strip()).first()
+    except Exception:
+        shared_ips = []
+        last_ip_shared = None
+    try:
+        from moderation.models import SharedIP as _SharedIP
+        shared_ip_kinds = list(_SharedIP.KIND_CHOICES)
+    except Exception:
+        shared_ip_kinds = []
     active_tab = request.GET.get("tab", "user")
     if active_tab not in USER_ACTION_TABS:
         active_tab = LEGACY_TAB_MAP.get(active_tab, "user")
@@ -1299,6 +1360,60 @@ def user_actions_view(request, user_id):
         "can_edit_user": can_edit_user,
         "can_export_data": has_permission(request.user, 'user_data_export'),
         "can_email_data": has_permission(request.user, 'user_data_email'),
+        "shared_ips": shared_ips,
+        "last_ip_shared": last_ip_shared,
+        "shared_ip_kinds": shared_ip_kinds,
+        "can_manage_shared_ip": can_manage_shared_ip,
+    })
+
+
+@login_required(login_url='/admin/login/')
+def shared_ips_view(request):
+    """List / flag / unflag shared-mobile IPs exempt from alt detection."""
+    if not has_permission(request.user, 'user_view'):
+        return redirect('/admin/permission-denied/')
+    can_manage = bool(
+        has_permission(request.user, 'user_ban') or has_permission(request.user, 'ip_ban'))
+    can_view_ip = has_permission(request.user, 'ip_view')
+    if request.method == 'POST':
+        if not can_manage:
+            return redirect('/admin/permission-denied/')
+        from moderation import services as _mod
+        op = (request.POST.get('op') or '').strip()
+        if op == 'flag':
+            ip_value = (request.POST.get('ip_address') or '').strip()
+            kind = (request.POST.get('kind') or 'mobile').strip() or 'mobile'
+            note = (request.POST.get('note') or '').strip()
+            if ip_value:
+                obj, _ = _mod.mark_shared_ip(ip_value, kind=kind, note=note, actor=request.user)
+                if obj:
+                    messages.success(request, f"{obj.ip_address} flagged as shared ({obj.get_kind_display()}).")
+                else:
+                    messages.error(request, "Invalid IP address.")
+            else:
+                messages.error(request, "Enter an IP address.")
+        elif op == 'unflag':
+            ip_value = (request.POST.get('ip_address') or '').strip()
+            if ip_value and _mod.unmark_shared_ip(ip_value, actor=request.user):
+                messages.success(request, f"{ip_value} unflagged.")
+            else:
+                messages.error(request, "Could not unflag that IP.")
+        return redirect('shared-ips')
+    try:
+        from moderation.models import SharedIP
+        rows = list(SharedIP.objects.select_related('created_by').order_by('-created_at')[:500])
+    except Exception:
+        rows = []
+    try:
+        from moderation.models import SharedIP as _S
+        kinds = list(_S.KIND_CHOICES)
+    except Exception:
+        kinds = []
+    return render(request, 'shared_ips.html', {
+        'shared_ips': rows,
+        'shared_ip_kinds': kinds,
+        'can_manage_shared_ip': can_manage,
+        'can_view_ip': can_view_ip,
     })
 
 

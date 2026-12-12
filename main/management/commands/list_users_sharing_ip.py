@@ -13,6 +13,11 @@ class Command(BaseCommand):
             type=int,
             help='User ID to inspect.',
         )
+        parser.add_argument(
+            '--include-shared',
+            action='store_true',
+            help='Include IPs flagged as shared/mobile (excluded by default).',
+        )
 
     def handle(self, *args, **options):
         user_model = get_user_model()
@@ -29,6 +34,26 @@ class Command(BaseCommand):
 
         if not ip_addresses:
             self.stdout.write(f'No IPs found for user {target_user.id} ({target_user.username}).')
+            return
+
+        # Exclude flagged shared/mobile IPs unless explicitly requested.
+        if not options.get('include_shared'):
+            try:
+                from moderation.services import filter_shared_ips as _filter
+                usable, skipped = _filter(sorted(ip_addresses))
+                if skipped:
+                    self.stdout.write(
+                        f'Skipping flagged shared IP(s): {", ".join(skipped)} '
+                        '(use --include-shared to include them).'
+                    )
+                ip_addresses = set(usable)
+            except Exception:
+                pass
+
+        if not ip_addresses:
+            self.stdout.write(
+                f'All IPs for user {target_user.id} ({target_user.username}) are flagged as shared - nothing to search.'
+            )
             return
 
         current_user_ids = set(
