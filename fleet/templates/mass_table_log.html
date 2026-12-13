@@ -1590,7 +1590,10 @@
       return;
     }
 
-    const BATCH_SIZE = 5;
+    // Batches stay sequential (parallel batches could pass the
+    // "already assigned" checks simultaneously and double-assign), so keep
+    // each request big enough that a full fleet saves in a few round trips.
+    const BATCH_SIZE = 25;
     const totalBatches = Math.ceil(assignments.length / BATCH_SIZE);
 
     let successCount = 0;

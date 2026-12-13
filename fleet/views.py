@@ -12099,10 +12099,15 @@ def mass_assign_single_vehicle_api(request, operator_slug):
 
                 pending_trips.append(created_trip)
 
+            # NOTE: FK targets are excluded (each one would issue a SELECT to
+            # validate existence). vehicle/board/route were all fetched from
+            # the DB above, so existence is guaranteed; all other field +
+            # model validation still runs.
+            _single_fk_exclude = ["trip_vehicle", "trip_board", "trip_route"]
             if override_existing:
                 for created_trip in pending_trips:
                     try:
-                        created_trip.full_clean()
+                        created_trip.full_clean(exclude=_single_fk_exclude)
                     except ValidationError as e:
                         for field, field_errors in e.message_dict.items():
                             for error in field_errors:
@@ -12127,7 +12132,7 @@ def mass_assign_single_vehicle_api(request, operator_slug):
             else:
                 for created_trip in pending_trips:
                     try:
-                        created_trip.full_clean()
+                        created_trip.full_clean(exclude=_single_fk_exclude)
                         created_trip.save()
                         created_count += 1
                     except ValidationError as e:
@@ -12273,6 +12278,42 @@ def mass_assign_batch_api(request, operator_slug):
     accepted_vehicle_ids = set()
     accepted_board_ids = set()
 
+    # --- PRECOMPUTE BOARD WINDOWS ONCE (uses the prefetched duty_trips) ---
+    board_windows = {
+        b_id: list(build_board_trip_windows(b_obj.duty_trips.all(), selected_date))
+        for b_id, b_obj in boards_map.items()
+    }
+
+    # --- BULK OVERLAP CHECK (1 query, not 1 per assignment) ---
+    # Matches the old per-item exists() exactly: a vehicle is blocked when an
+    # existing trip overlaps the (min start, max end) span of its board.
+    # This also preserves spillover slotting (a board starting after an old
+    # trip ends is still allowed).
+    overlapping_vehicle_ids = set()
+    if not override_existing:
+        vehicle_spans = {}
+        for item in normalised_assignments:
+            wins = board_windows.get(item["board_id"])
+            if wins and item["vehicle_id"] not in vehicle_spans:
+                vehicle_spans[item["vehicle_id"]] = (
+                    min(w[1] for w in wins),
+                    max(w[2] for w in wins),
+                )
+        if vehicle_spans:
+            global_min = min(s[0] for s in vehicle_spans.values())
+            global_max = max(s[1] for s in vehicle_spans.values())
+            rows = Trip.objects.filter(
+                trip_vehicle_id__in=list(vehicle_spans),
+                trip_start_at__lt=global_max,
+                trip_end_at__gt=global_min,
+            ).values_list("trip_vehicle_id", "trip_start_at", "trip_end_at")
+            trips_by_vehicle = {}
+            for vid, s, e in rows:
+                trips_by_vehicle.setdefault(vid, []).append((s, e))
+            for vid, (v_min, v_max) in vehicle_spans.items():
+                if any(s < v_max and e > v_min for s, e in trips_by_vehicle.get(vid, [])):
+                    overlapping_vehicle_ids.add(vid)
+
     # --- BUILD TRIPS ---
     for item in normalised_assignments:
         vehicle_id = item["vehicle_id"]
@@ -12375,21 +12416,16 @@ def mass_assign_batch_api(request, operator_slug):
         # Check for overlapping existing trips for this vehicle on this date
         # (including spillover trips that started previous day but end on this date).
         # This allows slotting a new board after a previous day's spillover finishes.
-        if not override_existing:
-            tmp_windows = list(build_board_trip_windows(board_obj.duty_trips.all(), selected_date))
-            if tmp_windows:
-                tmp_min = min(w[1] for w in tmp_windows)
-                tmp_max = max(w[2] for w in tmp_windows)
-                if Trip.objects.filter(trip_vehicle=vehicle, trip_start_at__lt=tmp_max, trip_end_at__gt=tmp_min).exists():
-                    results.append({
-                        "vehicle_id": vehicle_id,
-                        "success": False,
-                        "error": f"This vehicle has overlapping trips on {selected_date.isoformat()}."
-                    })
-                    continue
-            trip_windows = tmp_windows
-        else:
-            trip_windows = list(build_board_trip_windows(board_obj.duty_trips.all(), selected_date))
+        # Overlaps were bulk-checked above (overlapping_vehicle_ids) to avoid
+        # one query per assignment.
+        trip_windows = board_windows.get(board_id) or []
+        if not override_existing and trip_windows and vehicle_id in overlapping_vehicle_ids:
+            results.append({
+                "vehicle_id": vehicle_id,
+                "success": False,
+                "error": f"This vehicle has overlapping trips on {selected_date.isoformat()}."
+            })
+            continue
 
         # A board with no trips must not wipe the day (override deletes
         # existing trips for accepted assignments before recreating).
@@ -12442,9 +12478,15 @@ def mass_assign_batch_api(request, operator_slug):
                 {'success': False, 'error': '; '.join(e.messages)},
                 status=400,
             )
+    # NOTE: FK targets are excluded from full_clean() because each one issues
+    # a SELECT to validate existence (2 queries per trip -> thousands per
+    # batch). Existence is already guaranteed: trip_vehicle/trip_board come
+    # from objects fetched above and trip_route from the prefetched route_link
+    # (or None). All other field + model validation still runs.
+    _TRIP_FK_EXCLUDE = ["trip_vehicle", "trip_board", "trip_route"]
     for pending in trips_to_create:
         try:
-            pending.full_clean()
+            pending.full_clean(exclude=_TRIP_FK_EXCLUDE)
         except ValidationError as e:
             return JsonResponse(
                 {'success': False, 'error': '; '.join(e.messages)},
@@ -12712,7 +12754,17 @@ def boards_api(request, operator_slug):
         "category",
         "no_run_start",
         "no_run_end",
-    ).prefetch_related("duty_day")
+    ).prefetch_related(
+        "duty_day",
+        # first_trip_start below reads every board's trips; without this
+        # each board costs an extra query (100+ queries per page).
+        Prefetch(
+            "duty_trips",
+            queryset=dutyTrip.objects.only(
+                "id", "duty", "start_time", "end_time"
+            ).order_by("id"),
+        ),
+    )
 
     paginator = Paginator(qs, PAGE_SIZE)
     page_obj  = paginator.get_page(page)
