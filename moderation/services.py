@@ -1524,12 +1524,56 @@ def unmark_shared_ip(ip, actor=None):
 def dismiss_shared_ip_links(ip, actor=None):
     """Dismiss open shared-IP AltLinks mentioning this IP. Returns count."""
     from .models import AltLink
+    from django.db.models import Q
     text = str(ip or '').strip()
     if not text:
         return 0
     try:
-        qs = AltLink.objects.filter(link_type='ip', dismissed=False, detail__icontains=text)
-        count = qs.update(dismissed=True)
+        # Normalize (IPv6 forms etc.) so "::ffff:1.2.3.4" still matches.
+        try:
+            import ipaddress as _ipmod
+            text = str(_ipmod.ip_address(text))
+        except Exception:
+            pass
+        # Fast path: detail contains the IP (covers the vast majority).
+        qs = AltLink.objects.filter(link_type='ip', dismissed=False).filter(
+            Q(detail__icontains=text) | Q(evidence__icontains=text)
+        )
+        try:
+            count = qs.update(dismissed=True)
+        except Exception:
+            # evidence__icontains isn't supported on every DB backend
+            # (JSONField) - fall back to detail-only matching, then sweep
+            # evidence in Python below.
+            count = AltLink.objects.filter(
+                link_type='ip', dismissed=False,
+                detail__icontains=text).update(dismissed=True)
+        # Slow path: some rows only carry the IP in evidence['ips'].
+        # Sweep remaining open ip links in Python (bounded) so already-
+        # flagged Cloudflare/CGNAT IPs (e.g. 172.71.178.58) can't linger
+        # just because detail formatting differed.
+        try:
+            extra = 0
+            remaining = AltLink.objects.filter(
+                link_type='ip', dismissed=False)[:1000]
+            to_dismiss = []
+            for link in remaining:
+                try:
+                    ips = alt_link_ips(link)
+                except Exception:
+                    continue
+                if text in ips:
+                    to_dismiss.append(link.pk)
+                elif ips:
+                    continue
+                elif (getattr(link, 'detail', None) or '') and text in str(link.detail):
+                    to_dismiss.append(link.pk)
+            if to_dismiss:
+                extra = AltLink.objects.filter(
+                    pk__in=to_dismiss, dismissed=False).update(dismissed=True)
+            count = int(count or 0) + int(extra or 0)
+        except Exception:
+            pass
         if count and actor is not None:
             try:
                 log_event(subject=None, actor=actor, action='alt_dismissed',
@@ -1627,8 +1671,31 @@ def find_alts(user, limit=20):
     # corporate NAT...) are excluded so they don't flood the Alts tab.
     ips = [v for v in (getattr(user, 'last_ip', None),
                        getattr(user, 'last_login_ip', None)) if v]
+    _skipped_shared: list = []
     if ips:
         ips, _skipped_shared = filter_shared_ips([str(v) for v in ips])
+    if _skipped_shared:
+        # Self-heal: if this rescan runs after an IP was flagged as
+        # shared (e.g. Cloudflare edge 172.71.178.58), old open links
+        # for that IP should disappear even if the original
+        # dismiss-on-flag missed them.
+        try:
+            from .models import AltLink as _AltLink
+            from django.db.models import Q as _Q
+            _q = _Q()
+            for _sip in _skipped_shared:
+                _q |= _Q(detail__icontains=_sip) | _Q(evidence__icontains=_sip)
+            if _q:
+                _AltLink.objects.filter(
+                    _Q(user=user) | _Q(linked_user=user),
+                    link_type='ip', dismissed=False).filter(_q).update(
+                        dismissed=True)
+        except Exception:
+            try:
+                for _sip in _skipped_shared:
+                    dismiss_shared_ip_links(_sip)
+            except Exception:
+                pass
     if ips:
         others = User.objects.filter(
             Q(last_ip__in=ips) | Q(last_login_ip__in=ips)
@@ -1894,6 +1961,18 @@ def user_alt_links(user, limit=20):
         shared_map = get_shared_ip_map()
     except Exception:
         shared_map = {}
+    # Normalized set for robust matching (IPv6 forms, whitespace...).
+    try:
+        import ipaddress as _ipmod
+
+        def _norm(v):
+            try:
+                return str(_ipmod.ip_address(str(v).strip()))
+            except Exception:
+                return str(v).strip()
+        shared_norm = {_norm(k) for k in (shared_map or {})}
+    except Exception:
+        shared_norm = set((shared_map or {}).keys())
     for link in links:
         other = link.linked_user if link.user_id == user.pk else link.user
         try:
@@ -1905,11 +1984,35 @@ def user_alt_links(user, limit=20):
         # 162.158.33.192 rows. Open links for flagged IPs shouldn't exist
         # (find_alts filters them, mark_shared_ip dismisses them), but
         # skip those too if they slip through.
-        if link.link_type == 'ip' and shared_ips and shared_map:
+        all_flagged = False
+        if link.link_type == 'ip' and shared_norm:
             try:
-                if all(ip in shared_map for ip in shared_ips):
+                import ipaddress as _ipmod2
+
+                def _n2(v):
+                    try:
+                        return str(_ipmod2.ip_address(str(v).strip()))
+                    except Exception:
+                        return str(v).strip()
+                if shared_ips:
+                    all_flagged = all(_n2(ip) in shared_norm for ip in shared_ips)
+                if not all_flagged:
+                    # Fallback: detail text directly mentions a flagged IP
+                    # (covers rows whose evidence failed to parse).
+                    _detail = str(getattr(link, 'detail', None) or '')
+                    if _detail:
+                        for _f in shared_norm:
+                            if _f and _f in _detail:
+                                # If every parseable IP is flagged (or none
+                                # parseable), treat as flagged noise.
+                                if not shared_ips or all(
+                                        _n2(ip) in shared_norm for ip in shared_ips):
+                                    all_flagged = True
+                                    break
+                if all_flagged:
                     continue
             except Exception:
                 pass
-        out.append({'link': link, 'other': other, 'shared_ips': shared_ips})
+        out.append({'link': link, 'other': other, 'shared_ips': shared_ips,
+                    'all_flagged': all_flagged})
     return out

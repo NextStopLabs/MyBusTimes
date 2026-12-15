@@ -331,11 +331,30 @@ class CustomLoginView(TwoFactorLoginView):
     def done(self, form_list, **kwargs):
         response = super().done(form_list, **kwargs)
         user = self.request.user
-        x_forwarded_for = self.request.META.get('HTTP_X_FORWARDED_FOR')
-        ip = x_forwarded_for.split(',')[0] if x_forwarded_for else self.request.META.get('REMOTE_ADDR')
-        user.last_login_ip = ip
-        user.last_login = now()
-        user.save(update_fields=["last_login_ip", "last_login"])
+        try:
+            from moderation.services import get_storage_ip
+            ip = get_storage_ip(self.request)
+        except Exception:
+            ip = None
+            try:
+                from main.cloudflare_ips import is_cloudflare_ip as _is_cf
+            except Exception:
+                _is_cf = lambda v: False  # noqa: E731
+            raw = (self.request.META.get('HTTP_CF_CONNECTING_IP')
+                   or (self.request.META.get('HTTP_X_FORWARDED_FOR') or '').split(',')[0].strip()
+                   or self.request.META.get('REMOTE_ADDR'))
+            raw = (raw or '').strip()
+            if raw and not _is_cf(raw):
+                ip = raw
+        # Never store Cloudflare / proxy edge IPs (e.g. 172.71.178.58) as
+        # the user's IP - they are shared by everyone and flood alt scans.
+        if ip:
+            user.last_login_ip = ip
+            user.last_login = now()
+            user.save(update_fields=["last_login_ip", "last_login"])
+        else:
+            user.last_login = now()
+            user.save(update_fields=["last_login"])
         return response
     
 def register_view(request):
@@ -379,17 +398,34 @@ def register_view(request):
 
             # Continue only if validation success
             if validation['success']:
-                # Rate limit signups by IP: max 5 signups per 10 minutes
-                remoteip = (
-                    request.headers.get('CF-Connecting-IP')
-                    or request.headers.get('X-Forwarded-For')
-                    or request.META.get('REMOTE_ADDR')
-                )
-                ip = remoteip.split(',')[0].strip() if remoteip else request.META.get('REMOTE_ADDR')
+                # Rate limit signups by IP: max 5 signups per 10 minutes.
+                # Use the real client IP, but never persist Cloudflare /
+                # proxy edge IPs (e.g. 172.71.178.58) - they are shared by
+                # everyone and would flood alt scans.
+                try:
+                    from moderation.services import get_client_ip, get_storage_ip
+                    raw_ip = get_client_ip(request)
+                    ip = get_storage_ip(request) or raw_ip
+                except Exception:
+                    remoteip = (
+                        request.headers.get('CF-Connecting-IP')
+                        or request.headers.get('X-Forwarded-For')
+                        or request.META.get('REMOTE_ADDR')
+                    )
+                    raw_ip = remoteip.split(',')[0].strip() if remoteip else request.META.get('REMOTE_ADDR')
+                    ip = raw_ip
+                    try:
+                        from main.cloudflare_ips import is_cloudflare_ip as _is_cf2
+                        if ip and _is_cf2(ip):
+                            ip = None
+                    except Exception:
+                        pass
+                else:
+                    raw_ip = raw_ip if 'raw_ip' in locals() else ip
 
                 LIMIT = 5
                 WINDOW = 10 * 60  # seconds
-                cache_key = f"signup:{ip}"
+                cache_key = f"signup:{raw_ip or ip or 'unknown'}"
 
                 current = cache.get(cache_key)
                 if current is None:
