@@ -76,9 +76,12 @@ class Command(BaseCommand):
         self.stdout.write("[1/4] Collecting all vehicle IDs from fleet_fleet ...")
         if vehicle_ids:
             self.stdout.write(f"      Filtering to {len(vehicle_ids)} specified vehicle(s)")
+            from tracking.utils import sql_in_placeholders
+
+            in_sql, in_params = sql_in_placeholders(vehicle_ids)
             rows = _execute_sql(
-                "SELECT id FROM fleet_fleet WHERE id = ANY(%s)",
-                [vehicle_ids],
+                f"SELECT id FROM fleet_fleet WHERE id IN {in_sql}",
+                in_params,
             )
         else:
             rows = _execute_sql("SELECT id FROM fleet_fleet")
@@ -110,16 +113,26 @@ class Command(BaseCommand):
             chunk_idx = (i // CHUNK_SIZE) + 1
             found_in_chunk = 0
 
+            from tracking.utils import sql_in_placeholders
+
+            in_sql, in_params = sql_in_placeholders(chunk)
             rows = _execute_sql(
-                """
-                SELECT DISTINCT ON (trip_vehicle_id)
-                    trip_vehicle_id, trip_start_at, trip_route_num
-                FROM tracking_triparchive
-                WHERE trip_vehicle_id = ANY(%s)
-                  AND trip_missed = FALSE
-                ORDER BY trip_vehicle_id, trip_start_at DESC
+                f"""
+                SELECT trip_vehicle_id, trip_start_at, trip_route_num
+                FROM (
+                    SELECT
+                        trip_vehicle_id, trip_start_at, trip_route_num,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY trip_vehicle_id
+                            ORDER BY trip_start_at DESC NULLS FIRST
+                        ) AS rn
+                    FROM tracking_triparchive
+                    WHERE trip_vehicle_id IN {in_sql}
+                      AND trip_missed = FALSE
+                ) ranked
+                WHERE rn = 1
                 """,
-                [chunk],
+                in_params,
             )
             for row in rows:
                 vehicle_id, trip_start_at, trip_route_num = row

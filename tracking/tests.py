@@ -407,3 +407,70 @@ class BackfillVehicleLastTripTests(LatestTripTestMixin, TestCase):
 
         self.assertEqual(Trip.objects.filter(trip_vehicle=vehicle_a).count(), 1)
         self.assertEqual(Trip.objects.filter(trip_vehicle=vehicle_b).count(), 0)
+
+    def test_dry_run_logs_each_pending_vehicle(self):
+        from io import StringIO
+
+        from tracking.models import Trip
+
+        vehicle = self._vehicle("BFT8")
+        vehicle.fleet_number = "82"
+        vehicle.reg = "FX55 VLO"
+        vehicle.save()
+        newest = self._trip(
+            vehicle, timezone.now() - timedelta(days=40), route_num="F"
+        )
+        call_command("archive_old_trips", "--days", "14", "--skip-restore")
+
+        out = StringIO()
+        call_command("backfill_vehicle_last_trip", "--dry-run", stdout=out)
+        output = out.getvalue()
+
+        self.assertIn(
+            "1 vehicle(s) would have their most recent trip restored", output
+        )
+        self.assertIn(f"vehicle {vehicle.id} (82 - FX55 VLO)", output)
+        self.assertIn(f"trip {newest.trip_id}", output)
+        self.assertIn("route F", output)
+        # Nothing was restored by the dry run.
+        self.assertEqual(Trip.objects.filter(trip_vehicle=vehicle).count(), 0)
+        self.assertNotIn("more not shown", output)
+
+    def test_dry_run_log_list_is_capped(self):
+        from io import StringIO
+
+        vehicle_a = self._vehicle("BFT9")
+        vehicle_b = self._vehicle("BFA9")
+        self._trip(vehicle_a, timezone.now() - timedelta(days=50))
+        self._trip(vehicle_b, timezone.now() - timedelta(days=40))
+        call_command("archive_old_trips", "--days", "14", "--skip-restore")
+
+        out = StringIO()
+        call_command(
+            "backfill_vehicle_last_trip",
+            "--dry-run", "--list-limit", "1",
+            stdout=out,
+        )
+        output = out.getvalue()
+
+        self.assertIn("2 vehicle(s) would have their most recent trip restored", output)
+        self.assertIn("... and 1 more not shown", output)
+
+    def test_live_run_logs_what_is_restored(self):
+        from io import StringIO
+
+        from tracking.models import Trip
+
+        vehicle = self._vehicle("BFA1")
+        newest = self._trip(vehicle, timezone.now() - timedelta(days=40))
+        call_command("archive_old_trips", "--days", "14", "--skip-restore")
+
+        out = StringIO()
+        call_command("backfill_vehicle_last_trip", stdout=out)
+        output = out.getvalue()
+
+        self.assertIn(f"trip {newest.trip_id}", output)
+        self.assertIn(
+            "Done. Restored the most recent trip for 1 vehicle(s)", output
+        )
+        self.assertEqual(Trip.objects.filter(trip_vehicle=vehicle).count(), 1)

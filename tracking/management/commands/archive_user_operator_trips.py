@@ -1,7 +1,9 @@
 from django.core.management.base import BaseCommand
+from django.utils import timezone
 from django.db import transaction, connection
 from tracking.models import Trip
 from main.models import CustomUser
+from tracking.utils import sql_in_placeholders
 
 
 class Command(BaseCommand):
@@ -32,28 +34,30 @@ class Command(BaseCommand):
         )
         self.stdout.flush()
 
+        in_sql, in_params = sql_in_placeholders(trip_ids)
+        now = timezone.now()
         with transaction.atomic():
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE tracking_tracking SET tracking_trip_id = NULL WHERE tracking_trip_id = ANY(%s)",
-                    [list(trip_ids)],
+                    f"UPDATE tracking_tracking SET tracking_trip_id = NULL WHERE tracking_trip_id IN {in_sql}",
+                    in_params,
                 )
                 # ActiveTrip is a computed cache with a hard FK to Trip.
                 # Raw SQL bypasses Django's CASCADE, so stale ActiveTrip rows
                 # for old trips must be deleted explicitly before the Trip
                 # rows can be removed.
                 cursor.execute(
-                    "DELETE FROM tracking_activetrip WHERE trip_id = ANY(%s)",
-                    [list(trip_ids)],
+                    f"DELETE FROM tracking_activetrip WHERE trip_id IN {in_sql}",
+                    in_params,
                 )
                 # Belt-and-braces: clear fleet.current_trip references explicitly
                 # instead of relying on the DB-level ON DELETE SET NULL.
                 cursor.execute(
-                    "UPDATE fleet_fleet SET current_trip_id = NULL WHERE current_trip_id = ANY(%s)",
-                    [list(trip_ids)],
+                    f"UPDATE fleet_fleet SET current_trip_id = NULL WHERE current_trip_id IN {in_sql}",
+                    in_params,
                 )
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO tracking_triparchive (
                         original_trip_id, trip_display_id, trip_vehicle_id, trip_route_id,
                         trip_route_num, trip_driver_id, trip_start_location, trip_end_location,
@@ -64,19 +68,19 @@ class Command(BaseCommand):
                         trip_id, trip_display_id, trip_vehicle_id, trip_route_id,
                         trip_route_num, trip_driver_id, trip_start_location, trip_end_location,
                         trip_start_at, trip_end_at, trip_updated_at, trip_ended, trip_missed,
-                        trip_inbound, trip_board_id, NOW()
+                        trip_inbound, trip_board_id, %s
                     FROM tracking_trip
-                    WHERE trip_id = ANY(%s)
+                    WHERE trip_id IN {in_sql}
                       AND NOT EXISTS (
                           SELECT 1 FROM tracking_triparchive a2
                           WHERE a2.original_trip_id = tracking_trip.trip_id
                       )
                     """,
-                    [list(trip_ids)],
+                    [now] + in_params,
                 )
                 cursor.execute(
-                    "DELETE FROM tracking_trip WHERE trip_id = ANY(%s)",
-                    [list(trip_ids)],
+                    f"DELETE FROM tracking_trip WHERE trip_id IN {in_sql}",
+                    in_params,
                 )
 
         self.stdout.write("done")
@@ -92,18 +96,26 @@ class Command(BaseCommand):
         total_updated = 0
         for i in range(0, len(vehicle_ids), batch_size):
             chunk = vehicle_ids[i : i + batch_size]
+            in_sql, in_params = sql_in_placeholders(chunk)
             updates = []
             with connection.cursor() as cursor:
                 cursor.execute(
-                    """
-                    SELECT DISTINCT ON (trip_vehicle_id)
-                        trip_vehicle_id, trip_start_at, trip_route_num
-                    FROM tracking_triparchive
-                    WHERE trip_vehicle_id = ANY(%s)
-                      AND trip_missed = FALSE
-                    ORDER BY trip_vehicle_id, trip_start_at DESC
+                    f"""
+                    SELECT trip_vehicle_id, trip_start_at, trip_route_num
+                    FROM (
+                        SELECT
+                            trip_vehicle_id, trip_start_at, trip_route_num,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY trip_vehicle_id
+                                ORDER BY trip_start_at DESC NULLS FIRST
+                            ) AS rn
+                        FROM tracking_triparchive
+                        WHERE trip_vehicle_id IN {in_sql}
+                          AND trip_missed = FALSE
+                    ) ranked
+                    WHERE rn = 1
                     """,
-                    [chunk],
+                    in_params,
                 )
                 for row in cursor.fetchall():
                     vehicle_id, trip_start_at, trip_route_num = row
@@ -125,9 +137,10 @@ class Command(BaseCommand):
 
     def _collect_vehicle_ids(self, trip_ids):
         with connection.cursor() as cursor:
+            in_sql, in_params = sql_in_placeholders(trip_ids)
             cursor.execute(
-                "SELECT DISTINCT trip_vehicle_id FROM tracking_trip WHERE trip_id = ANY(%s)",
-                [list(trip_ids)],
+                f"SELECT DISTINCT trip_vehicle_id FROM tracking_trip WHERE trip_id IN {in_sql}",
+                in_params,
             )
             return [row[0] for row in cursor.fetchall()]
 

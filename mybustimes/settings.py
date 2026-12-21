@@ -7,7 +7,7 @@ import subprocess
 import urllib.parse as urlparse
 
 from django.utils.translation import gettext_lazy as _
-from django.core.exceptions import ImproperlyConfigured
+
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -386,19 +386,27 @@ except ImportError:
             "CONN_HEALTH_CHECKS": conn_health_checks,
             "DISABLE_SERVER_SIDE_CURSORS": True,
         }
-    # Require a single DATABASE_URL (and optional DATABASE_REPLICA_URL) in .env
+    # A single DATABASE_URL (and optional DATABASE_REPLICA_URL) comes from
+    # .env in production. Local dev can run on SQLite instead: set
+    # USE_SQLITE=1, or just unset DATABASE_URL.
     _database_url = os.getenv("DATABASE_URL")
-    if not _database_url:
-        raise ImproperlyConfigured("DATABASE_URL must be set in the environment or provided via settings_local.py")
-
-    if os.getenv("DB_REPLICA_HOST") == "True" and os.getenv("DATABASE_REPLICA_URL"):
-        DATABASE_ROUTERS = ["mybustimes.db_router.PrimaryReplicaRouter"]
+    _use_sqlite = os.getenv("USE_SQLITE", "").lower() in ("true", "1", "yes")
+    if _use_sqlite or not _database_url:
         DATABASES = {
-            "default": _parse_database_url(_database_url),
-            "replica": _parse_database_url(os.getenv("DATABASE_REPLICA_URL")),
+            "default": {
+                "ENGINE": "django.db.backends.sqlite3",
+                "NAME": BASE_DIR / "db.sqlite3",
+            }
         }
     else:
-        DATABASES = {"default": _parse_database_url(_database_url)}
+        if os.getenv("DB_REPLICA_HOST") == "True" and os.getenv("DATABASE_REPLICA_URL"):
+            DATABASE_ROUTERS = ["mybustimes.db_router.PrimaryReplicaRouter"]
+            DATABASES = {
+                "default": _parse_database_url(_database_url),
+                "replica": _parse_database_url(os.getenv("DATABASE_REPLICA_URL")),
+            }
+        else:
+            DATABASES = {"default": _parse_database_url(_database_url)}
 
     for db_alias in DATABASES:
         db = DATABASES[db_alias]

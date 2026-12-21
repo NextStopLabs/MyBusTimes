@@ -8,6 +8,20 @@ from routes.models import routeStop, timetableEntry
 logger = logging.getLogger(__name__)
 
 
+def sql_in_placeholders(values):
+    """Backend-agnostic ``IN (...)`` clause for raw SQL.
+
+    Replaces the Postgres-only ``= ANY(%s)`` form so the same SQL runs on
+    PostgreSQL and SQLite. Returns ``(sql, params)``; an empty list yields
+    a predicate that matches nothing (``IN (NULL)``) so callers can pass
+    the result straight through.
+    """
+    values = list(values)
+    if not values:
+        return "(NULL)", []
+    return "(" + ", ".join(["%s"] * len(values)) + ")", values
+
+
 def get_snapped_coords(rs):
     """
     Parse rs.snapped_route (JSON text) -> list[(lat,lng)]
