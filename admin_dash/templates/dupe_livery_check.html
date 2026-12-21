@@ -5,7 +5,15 @@
 
 <div class="sp-card">
   <h2>New livery</h2>
-  <p><span class="sp-livery-dot" style="background: {{ livery.left_css }};"></span> {{ livery.name }}</p>
+  <p>{{ livery.name }}</p>
+  <div style="display:flex;gap:0.5rem;align-items:center;">
+    <svg width="48" height="32" class="sp-livery-svg" style="background: {{ livery.left_css }}; border: 1px solid #000;">
+      <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ livery.text_colour }}" style="stroke: {{ livery.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
+    </svg>
+    <svg width="48" height="32" class="sp-livery-svg" style="background: {{ livery.right_css }}; border: 1px solid #000;">
+      <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ livery.text_colour }}" style="stroke: {{ livery.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
+    </svg>
+  </div>
   <div class="sp-form-row">
     <a href="{% url 'publish-livery' livery.id %}?force=true" class="sp-btn sp-btn-sm sp-btn-ok">Add</a>
     <a href="{% url 'delete-livery' livery.id %}" class="sp-btn sp-btn-sm sp-btn-danger">Remove</a>
@@ -17,7 +25,18 @@
   {% if other_liveries %}
   <ul class="sp-list">
     {% for other_livery in other_liveries %}
-    <li class="sp-list-row"><span class="sp-grow"><span class="sp-livery-dot" style="background: {{ other_livery.left_css }};"></span> {{ other_livery.name }}</span></li>
+    <li class="sp-list-row">
+      <span class="sp-grow">
+        {{ other_livery.name }}
+        {% if other_livery.declined %}<span class="sp-badge sp-badge-danger" style="margin-left:0.5rem;">Declined</span>{% elif not other_livery.published %}<span class="sp-badge" style="margin-left:0.5rem;">Unpublished</span>{% endif %}
+        <svg width="48" height="32" class="sp-livery-svg" style="background: {{ other_livery.left_css }}; border: 1px solid #000; margin-left:0.5rem;">
+          <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ other_livery.text_colour }}" style="stroke: {{ other_livery.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
+        </svg>
+        <svg width="48" height="32" class="sp-livery-svg" style="background: {{ other_livery.right_css }}; border: 1px solid #000;">
+          <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ other_livery.text_colour }}" style="stroke: {{ other_livery.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
+        </svg>
+      </span>
+    </li>
     {% endfor %}
   </ul>
   {% else %}

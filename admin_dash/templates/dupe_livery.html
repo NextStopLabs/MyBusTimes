@@ -7,7 +7,15 @@
 <div class="sp-list">
   {% for other_livery in other_liveries %}
   <div class="sp-list-row">
-    <span class="sp-grow"><span class="sp-livery-dot" style="background: {{ other_livery.left_css }};"></span> {{ other_livery.name }}</span>
+    <span class="sp-grow">
+      {{ other_livery.name }}
+      <svg width="48" height="32" class="sp-livery-svg" style="background: {{ other_livery.left_css }}; border: 1px solid #000; margin-left:0.5rem;">
+        <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ other_livery.text_colour }}" style="stroke: {{ other_livery.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
+      </svg>
+      <svg width="48" height="32" class="sp-livery-svg" style="background: {{ other_livery.right_css }}; border: 1px solid #000;">
+        <text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" fill="{{ other_livery.text_colour }}" style="stroke: {{ other_livery.stroke_colour }}; stroke-width: 3px; paint-order: stroke;">888</text>
+      </svg>
+    </span>
     <span class="sp-list-actions"><a href="{% url 'replace-livery' %}?old={{ livery.id }}&new={{ other_livery.id }}" class="sp-btn sp-btn-sm">Replace with this</a></span>
   </div>
   {% endfor %}
