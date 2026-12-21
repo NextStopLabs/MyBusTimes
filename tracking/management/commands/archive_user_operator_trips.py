@@ -67,6 +67,10 @@ class Command(BaseCommand):
                         trip_inbound, trip_board_id, NOW()
                     FROM tracking_trip
                     WHERE trip_id = ANY(%s)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM tracking_triparchive a2
+                          WHERE a2.original_trip_id = tracking_trip.trip_id
+                      )
                     """,
                     [list(trip_ids)],
                 )
